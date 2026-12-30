@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use admin::{Admin, CoverInfo, Effect, FieldKind};
-use rl_core::nav::{Command, Input, Nav, Screen};
+use rl_core::nav::{menu, Command, Input, Nav, Screen};
 use rl_core::{Catalog, EmulatorConfig, Game, GameKey, Launch, Origin, Settings, SteamMode};
 use rl_system::session::{Event, Session};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -122,6 +122,33 @@ struct App {
     worker: Option<covers::Worker>,
     cover_status: String,
     picker: Option<Picker>,
+    device: DeviceState,
+    /// Armoury Crate aberto pelo launcher: volta ao foco quando ele fecha.
+    armoury: Option<ArmouryWatch>,
+}
+
+/// Função que grava um nível de 0 a 100.
+type Setter = fn(u8) -> anyhow::Result<()>;
+
+#[derive(Default)]
+struct DeviceState {
+    volume: Option<u8>,
+    brightness: Option<u8>,
+    battery: String,
+    display: String,
+    disk: String,
+}
+
+struct ArmouryWatch {
+    seen: bool,
+    since: std::time::Instant,
+}
+
+/// O Armoury Crate roda como app da Microsoft Store (janela no ApplicationFrameHost)
+/// ou como programa comum, conforme a versão.
+fn is_armoury(exe: &str) -> bool {
+    let e = exe.to_ascii_lowercase();
+    e.starts_with("armourycrate") || e == "applicationframehost.exe"
 }
 
 /// Troca manual de capa, aberta no detalhe com Ⓧ.
@@ -359,7 +386,12 @@ impl App {
             self.apply(effect);
             return;
         }
-        match self.nav.input(input) {
+        let before = self.nav.screen;
+        let command = self.nav.input(input);
+        if self.nav.screen == Screen::QuickMenu && before != Screen::QuickMenu {
+            self.refresh_device(true);
+        }
+        match command {
             Command::None => {}
             Command::ToggleFavorite { row, item } => {
                 let Some(i) = self.game_at(row, item) else {
@@ -387,18 +419,121 @@ impl App {
                     self.open_picker(&g);
                 }
             }
-            Command::MenuItem(0) => {
+            Command::MenuItem(menu::SETTINGS) => {
                 let covers = self.admin.covers;
                 self.admin = Admin {
                     covers,
                     ..Admin::default()
                 };
+                self.refresh_device(true);
                 self.nav.screen = Screen::Admin;
             }
-            Command::MenuItem(_) => {
-                if let Err(e) = rl_system::open_armoury_crate() {
+            Command::MenuItem(menu::ARMOURY) => self.open_armoury(),
+            Command::MenuItem(menu::SUSPEND) => {
+                self.nav.screen = Screen::Library;
+                if let Err(e) = rl_system::device::suspend() {
                     self.status = e.to_string();
                 }
+            }
+            Command::MenuItem(menu::SHUTDOWN) => {
+                if let Err(e) = rl_system::device::shutdown() {
+                    self.status = e.to_string();
+                }
+            }
+            Command::MenuItem(_) => {}
+            Command::MenuAdjust { item, delta } => self.adjust(item, delta),
+        }
+    }
+
+    /// Volume e brilho pelas setas do menu rápido.
+    fn adjust(&mut self, item: usize, delta: i32) {
+        use rl_system::device;
+        let (current, set): (Option<u8>, Setter) = if item == menu::VOLUME {
+            (self.device.volume, device::set_volume)
+        } else {
+            (self.device.brightness, device::set_brightness)
+        };
+        let Some(cur) = current else {
+            self.status = if item == menu::VOLUME {
+                "Nenhuma saída de som encontrada."
+            } else {
+                "Esta tela não aceita ajuste de brilho pelo Windows."
+            }
+            .into();
+            return;
+        };
+        let next = device::step_percent(cur, delta);
+        match set(next) {
+            Ok(()) if item == menu::VOLUME => self.device.volume = Some(next),
+            Ok(()) => self.device.brightness = Some(next),
+            Err(e) => self.status = format!("Não deu para ajustar: {e}"),
+        }
+    }
+
+    /// Lê bateria e, se pedido, o resto (volume, brilho, tela, disco).
+    fn refresh_device(&mut self, full: bool) {
+        use rl_system::device;
+        self.device.battery = device::battery().label();
+        if full {
+            self.device.volume = device::volume();
+            self.device.brightness = device::brightness();
+            self.device.display = device::display()
+                .map(|d| format!("{}×{} · {} Hz", d.width, d.height, d.hz))
+                .unwrap_or_else(|| "desconhecida".into());
+            self.device.disk = device::free_disk_gb("C:\\")
+                .map(|g| format!("{g} GB livres"))
+                .unwrap_or_else(|| "desconhecido".into());
+        }
+        let pct =
+            |v: Option<u8>, none: &str| v.map(|v| format!("{v}%")).unwrap_or_else(|| none.into());
+        self.admin.device = vec![
+            ("Bateria".into(), self.device.battery.clone()),
+            ("Tela".into(), self.device.display.clone()),
+            ("Armazenamento (C:)".into(), self.device.disk.clone()),
+            ("Volume".into(), pct(self.device.volume, "sem saída de som")),
+            (
+                "Brilho".into(),
+                pct(self.device.brightness, "não ajustável nesta tela"),
+            ),
+        ];
+    }
+
+    fn open_armoury(&mut self) {
+        match rl_system::open_armoury_crate() {
+            Ok(()) => {
+                self.armoury = Some(ArmouryWatch {
+                    seen: false,
+                    since: std::time::Instant::now(),
+                })
+            }
+            Err(e) => self.status = format!("Não deu para abrir o Armoury Crate: {e}"),
+        }
+    }
+
+    /// Devolve true quando o Armoury Crate fechou e o launcher deve voltar à frente.
+    fn poll_armoury(&mut self) -> bool {
+        let Some(w) = &mut self.armoury else {
+            return false;
+        };
+        let front = rl_system::window::foreground_exe();
+        match front.as_deref() {
+            Some(exe) if is_armoury(exe) => {
+                w.seen = true;
+                false
+            }
+            _ if rl_system::window::launcher_is_foreground() && w.seen => {
+                self.armoury = None;
+                false
+            }
+            _ if w.seen => {
+                self.armoury = None;
+                true
+            }
+            _ => {
+                if w.since.elapsed() > Duration::from_secs(60) {
+                    self.armoury = None;
+                }
+                false
             }
         }
     }
@@ -407,6 +542,7 @@ impl App {
     fn apply(&mut self, effect: Effect) {
         match effect {
             Effect::None | Effect::EditText => {}
+            Effect::OpenArmoury => self.open_armoury(),
             Effect::Close => {
                 self.nav.screen = Screen::Library;
                 self.reload();
@@ -648,6 +784,17 @@ impl App {
             Screen::Admin => 4,
         });
         ui.set_menu_index(self.nav.menu_focus as i32);
+        ui.set_menu_volume(self.device.volume.map(i32::from).unwrap_or(-1));
+        ui.set_menu_brightness(self.device.brightness.map(i32::from).unwrap_or(-1));
+        ui.set_battery_text(self.device.battery.as_str().into());
+        ui.set_menu_confirm(
+            match self.nav.confirm {
+                Some(menu::SUSPEND) => "Suspender o Ally?",
+                Some(menu::SHUTDOWN) => "Desligar o Ally?",
+                _ => "",
+            }
+            .into(),
+        );
         let status = if !self.status.is_empty() {
             self.status.as_str()
         } else if self.scan.is_some() {
@@ -795,8 +942,11 @@ fn main() -> anyhow::Result<()> {
         worker: None,
         cover_status: String::new(),
         picker: None,
+        device: DeviceState::default(),
+        armoury: None,
     };
     app.start_worker();
+    app.refresh_device(false);
     if app.catalog.is_some() {
         app.reload();
         app.start_scan();
@@ -854,12 +1004,10 @@ fn main() -> anyhow::Result<()> {
         let weak = ui.as_weak();
         ui.on_key(move |k| {
             if k == "armoury" {
-                if let Err(e) = rl_system::open_armoury_crate() {
-                    if let Some(ui) = weak.upgrade() {
-                        let mut a = app.borrow_mut();
-                        a.status = e.to_string();
-                        a.push(&ui);
-                    }
+                if let Some(ui) = weak.upgrade() {
+                    let mut a = app.borrow_mut();
+                    a.open_armoury();
+                    a.push(&ui);
                 }
                 return;
             }
@@ -894,6 +1042,7 @@ fn main() -> anyhow::Result<()> {
     {
         let app = app.clone();
         let weak = ui.as_weak();
+        let mut battery_tick = std::time::Instant::now();
         poll_timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(500),
@@ -902,11 +1051,18 @@ fn main() -> anyhow::Result<()> {
                 let mut a = app.borrow_mut();
                 let scanned = a.poll_scan() | a.poll_covers();
                 let ended = a.poll_session();
+                let armoury_closed = a.poll_armoury();
+                // Bateria a cada 30 s, só com o launcher na frente.
+                if a.playing.is_none() && battery_tick.elapsed() > Duration::from_secs(30) {
+                    a.refresh_device(false);
+                    battery_tick = std::time::Instant::now();
+                    a.push(&ui);
+                }
                 if scanned || ended {
                     a.push(&ui);
                 }
                 drop(a);
-                if ended {
+                if ended || armoury_closed {
                     rl_system::window::bring_to_front(gamepad::WINDOW_TITLE);
                 }
             },

@@ -76,6 +76,10 @@ export component MainWindow inherits Window {
     in property <string> launching;      // jogo sendo aberto; vazio = nada
     in property <bool> empty;
     in property <int> menu-index;
+    in property <int> menu-volume;       // -1 = indisponível
+    in property <int> menu-brightness;   // -1 = indisponível
+    in property <string> battery-text;
+    in property <string> menu-confirm;   // vazio = sem confirmação
 
     in property <int> admin-tab;
     in property <string> admin-filter;
@@ -206,6 +210,7 @@ export component MainWindow inherits Window {
         }
 
         Hint {
+            visible: root.screen == 0;
             x: Theme.margin; y: root.height - 44px;
             text: root.status != "" ? root.status : "◀ ▶ escolher   ▲ ▼ coleção   LB/RB pular   Ⓐ detalhes   Ⓨ favorito   Start menu";
         }
@@ -284,25 +289,78 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Menu rápido (volume, brilho e energia entram na etapa 4)
+    // Bateria no canto da biblioteca
+    if root.screen == 0 && root.battery-text != "": Text {
+        x: root.width - self.width - 40px; y: 44px;
+        text: "Bateria " + root.battery-text;
+        font-size: Theme.small; color: Theme.text-soft;
+    }
+
+    // Menu rápido
     if root.screen == 2: Rectangle {
         background: #000000aa;
         Rectangle {
-            x: root.width - 420px; y: 0; width: 420px; height: root.height;
+            x: root.width - 440px; y: 0; width: 440px; height: root.height;
             background: Theme.card;
             VerticalLayout {
                 padding: 32px; spacing: 10px; alignment: start;
-                Text { text: "Menu"; font-size: Theme.heading; font-weight: 700; color: Theme.text; }
-                for label[i] in ["Configurações", "Armoury Crate"]: Rectangle {
+                HorizontalLayout {
+                    Text { text: "Ajustes rápidos"; font-size: Theme.heading; font-weight: 700; color: Theme.text; }
+                    Text { text: root.battery-text; horizontal-alignment: right; vertical-alignment: center; font-size: Theme.small; color: Theme.text-soft; }
+                }
+                Rectangle { height: 6px; }
+                for label[i] in ["Volume", "Brilho", "Configurações", "Armoury Crate", "Suspender", "Desligar"]: Rectangle {
+                    property <int> value: i == 0 ? root.menu-volume : i == 1 ? root.menu-brightness : -2;
                     height: 54px; border-radius: Theme.radius;
                     background: i == root.menu-index ? Theme.accent : Theme.panel;
-                    Text { x: 18px; text: label; font-size: Theme.body; font-weight: i == root.menu-index ? 700 : 400; color: Theme.text; }
+                    Text {
+                        x: 18px; text: label; font-size: Theme.body;
+                        font-weight: i == root.menu-index ? 700 : 400; color: Theme.text;
+                    }
+                    // Barra de nível para volume e brilho
+                    if value >= 0: Rectangle {
+                        x: 150px; width: 170px; height: 6px; border-radius: 3px;
+                        background: #FFFFFF33;
+                        Rectangle {
+                            x: 0; width: parent.width * value / 100; height: parent.height;
+                            border-radius: 3px; background: Theme.text;
+                        }
+                    }
+                    if value >= 0: Text {
+                        x: parent.width - self.width - 18px;
+                        text: (i == root.menu-index ? "◀ " : "") + value + "%" + (i == root.menu-index ? " ▶" : "");
+                        font-size: Theme.small; color: Theme.text;
+                    }
+                    if value == -1: Text {
+                        x: parent.width - self.width - 18px;
+                        text: "indisponível"; font-size: Theme.small; color: Theme.muted;
+                    }
                 }
-                Rectangle { height: 12px; }
-                Text { text: "Volume, brilho e energia chegam na etapa 4."; font-size: Theme.small; color: Theme.muted; wrap: word-wrap; }
+                Rectangle { height: 8px; }
+                Text {
+                    text: "Desempenho, ventoinha e RGB ficam no Armoury Crate.";
+                    font-size: Theme.small; color: Theme.muted; wrap: word-wrap;
+                }
             }
         }
-        Hint { x: Theme.margin; y: root.height - 44px; text: "▲ ▼ escolher   Ⓐ abrir   Ⓑ voltar"; }
+        Hint {
+            x: Theme.margin; y: root.height - 44px;
+            text: root.status != "" ? root.status : "▲ ▼ escolher   ◀ ▶ ajustar   Ⓐ abrir   Ⓑ voltar";
+            color: root.status != "" ? Theme.text : Theme.muted;
+        }
+
+        if root.menu-confirm != "": Rectangle {
+            background: #000000cc;
+            Rectangle {
+                x: (root.width - 460px) / 2; y: (root.height - 200px) / 2; width: 460px; height: 200px;
+                border-radius: Theme.radius; background: Theme.card; border-width: 2px; border-color: Theme.accent;
+                VerticalLayout {
+                    padding: 28px; spacing: 18px; alignment: center;
+                    Text { text: root.menu-confirm; horizontal-alignment: center; font-size: Theme.heading; font-weight: 700; color: Theme.text; }
+                    Text { text: "Ⓐ Sim     Ⓑ Não"; horizontal-alignment: center; font-size: 18px; color: Theme.text-soft; }
+                }
+            }
+        }
     }
 
     // Configurações: jogos e emuladores
@@ -313,12 +371,12 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding-top: 40px; spacing: 2px; alignment: start;
                 Text { text: "  CONFIGURAÇÕES"; font-size: Theme.label; font-weight: 700; color: Theme.muted; letter-spacing: 2px; }
-                for t[i] in ["Jogos", "Emuladores", "Capas"]: Rectangle {
+                for t[i] in ["Jogos", "Emuladores", "Capas", "Aparelho"]: Rectangle {
                     height: 46px;
                     background: i == root.admin-tab ? Theme.accent : transparent;
                     Text { x: 24px; text: t; font-size: Theme.body; font-weight: i == root.admin-tab ? 700 : 400; color: i == root.admin-tab ? #FFFFFF : Theme.text-soft; }
                 }
-                for t in ["Personalização", "Aparelho"]: Rectangle {
+                for t in ["Personalização"]: Rectangle {
                     height: 46px;
                     Text { x: 24px; text: t; font-size: Theme.body; color: Theme.muted.with-alpha(0.6); }
                 }
@@ -326,14 +384,15 @@ export component MainWindow inherits Window {
         }
         Text {
             x: 300px; y: 40px;
-            text: root.admin-tab == 0 ? "Jogos" : root.admin-tab == 1 ? "Emuladores" : "Capas";
+            text: root.admin-tab == 0 ? "Jogos" : root.admin-tab == 1 ? "Emuladores" : root.admin-tab == 2 ? "Capas" : "Aparelho";
             font-size: Theme.title; font-weight: 700; color: Theme.text;
         }
         Text {
             x: 300px; y: 88px;
             text: root.admin-tab == 0 ? "◀ " + root.admin-filter + " ▶   ·   " + root.admin-count + " jogos"
                 : root.admin-tab == 1 ? root.admin-count + " sistemas · salvos em emuladores.toml"
-                : "SteamGridDB · só o nome do jogo sai da máquina";
+                : root.admin-tab == 2 ? "SteamGridDB · só o nome do jogo sai da máquina"
+                : "Leituras do aparelho. Ajustes de hardware ficam no Armoury Crate.";
             font-size: Theme.small; color: Theme.text-soft;
         }
         VerticalLayout {
@@ -356,7 +415,8 @@ export component MainWindow inherits Window {
             text: root.admin-message != "" ? root.admin-message
                 : root.admin-tab == 0 ? "Ⓐ editar   Ⓨ ocultar/mostrar   ◀ ▶ filtro   LB/RB aba   Ⓑ voltar"
                 : root.admin-tab == 1 ? "Ⓐ editar   LB/RB aba   Ⓑ voltar"
-                : "Ⓐ escolher   LB/RB aba   Ⓑ voltar";
+                : root.admin-tab == 2 ? "Ⓐ escolher   LB/RB aba   Ⓑ voltar"
+                : "Ⓐ abrir Armoury Crate   LB/RB aba   Ⓑ voltar";
             color: root.admin-message != "" ? Theme.text : Theme.muted;
         }
 
