@@ -1,0 +1,311 @@
+//! Lógica de foco da biblioteca, sem interface: fileiras (coleções) e itens.
+
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// Ⓐ
+    Accept,
+    /// Ⓑ
+    Back,
+    /// Ⓨ
+    Favorite,
+    /// LB / RB: pula 5 itens
+    PageLeft,
+    PageRight,
+    /// Start: ajustes rápidos
+    Menu,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Library,
+    Detail,
+    QuickMenu,
+    Error,
+}
+
+/// O que a tela pede para o resto do app fazer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    None,
+    Launch { row: usize, item: usize },
+    ToggleFavorite { row: usize, item: usize },
+}
+
+#[derive(Debug, Clone)]
+pub struct Nav {
+    /// Quantidade de itens em cada fileira.
+    rows: Vec<usize>,
+    row: usize,
+    /// Posição lembrada em cada fileira.
+    cols: Vec<usize>,
+    pub screen: Screen,
+}
+
+pub const PAGE: usize = 5;
+
+impl Nav {
+    pub fn new(rows: Vec<usize>) -> Self {
+        let cols = vec![0; rows.len()];
+        let mut n = Self {
+            rows,
+            row: 0,
+            cols,
+            screen: Screen::Library,
+        };
+        n.row = n.next_non_empty(0, 1).unwrap_or(0);
+        n
+    }
+
+    /// Troca as fileiras mantendo a posição quando possível.
+    pub fn set_rows(&mut self, rows: Vec<usize>) {
+        self.cols.resize(rows.len(), 0);
+        for (c, len) in self.cols.iter_mut().zip(&rows) {
+            *c = (*c).min(len.saturating_sub(1));
+        }
+        self.rows = rows;
+        if self.row >= self.rows.len() || self.rows[self.row] == 0 {
+            self.row = self.next_non_empty(0, 1).unwrap_or(0);
+        }
+    }
+
+    pub fn row(&self) -> usize {
+        self.row
+    }
+
+    pub fn item(&self) -> usize {
+        self.cols.get(self.row).copied().unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.iter().all(|&n| n == 0)
+    }
+
+    pub fn show_error(&mut self) {
+        self.screen = Screen::Error;
+    }
+
+    pub fn input(&mut self, i: Input) -> Command {
+        match self.screen {
+            Screen::Library => self.library(i),
+            Screen::Detail => match i {
+                Input::Accept => self.launch(),
+                Input::Favorite => self.favorite(),
+                Input::Back => {
+                    self.screen = Screen::Library;
+                    Command::None
+                }
+                _ => Command::None,
+            },
+            Screen::QuickMenu | Screen::Error => {
+                if matches!(i, Input::Back | Input::Menu | Input::Accept) {
+                    self.screen = Screen::Library;
+                }
+                Command::None
+            }
+        }
+    }
+
+    fn library(&mut self, i: Input) -> Command {
+        if self.is_empty() {
+            if i == Input::Menu {
+                self.screen = Screen::QuickMenu;
+            }
+            return Command::None;
+        }
+        let len = self.rows[self.row];
+        let col = &mut self.cols[self.row];
+        match i {
+            Input::Left => *col = col.saturating_sub(1),
+            Input::Right => *col = (*col + 1).min(len - 1),
+            Input::PageLeft => *col = col.saturating_sub(PAGE),
+            Input::PageRight => *col = (*col + PAGE).min(len - 1),
+            Input::Up => {
+                if let Some(r) = self
+                    .row
+                    .checked_sub(1)
+                    .and_then(|s| self.next_non_empty(s, -1))
+                {
+                    self.row = r;
+                }
+            }
+            Input::Down => {
+                if let Some(r) = self.next_non_empty(self.row + 1, 1) {
+                    self.row = r;
+                }
+            }
+            Input::Accept => return self.launch(),
+            Input::Favorite => return self.favorite(),
+            Input::Back => {}
+            Input::Menu => self.screen = Screen::QuickMenu,
+        }
+        Command::None
+    }
+
+    /// Ⓐ na biblioteca abre o detalhe; Ⓐ no detalhe abre o jogo.
+    fn launch(&mut self) -> Command {
+        if self.screen == Screen::Library {
+            self.screen = Screen::Detail;
+            return Command::None;
+        }
+        Command::Launch {
+            row: self.row,
+            item: self.item(),
+        }
+    }
+
+    fn favorite(&self) -> Command {
+        Command::ToggleFavorite {
+            row: self.row,
+            item: self.item(),
+        }
+    }
+
+    fn next_non_empty(&self, from: usize, step: isize) -> Option<usize> {
+        let mut r = from as isize;
+        while r >= 0 && (r as usize) < self.rows.len() {
+            if self.rows[r as usize] > 0 {
+                return Some(r as usize);
+            }
+            r += step;
+        }
+        None
+    }
+}
+
+/// Repetição ao segurar uma direção: espera `delay`, depois repete a cada `rate`.
+#[derive(Debug)]
+pub struct Repeat {
+    delay: Duration,
+    rate: Duration,
+    held: Option<(Input, Duration, Duration)>,
+}
+
+impl Default for Repeat {
+    fn default() -> Self {
+        Self::new(Duration::from_millis(350), Duration::from_millis(70))
+    }
+}
+
+impl Repeat {
+    pub fn new(delay: Duration, rate: Duration) -> Self {
+        Self {
+            delay,
+            rate,
+            held: None,
+        }
+    }
+
+    pub fn press(&mut self, i: Input, now: Duration) {
+        if matches!(i, Input::Left | Input::Right | Input::Up | Input::Down) {
+            self.held = Some((i, now, now + self.delay));
+        }
+    }
+
+    pub fn release(&mut self, i: Input) {
+        if self.held.map(|h| h.0) == Some(i) {
+            self.held = None;
+        }
+    }
+
+    /// Repetições devidas até `now`.
+    pub fn tick(&mut self, now: Duration) -> Vec<Input> {
+        let mut out = Vec::new();
+        if let Some((i, _, next)) = &mut self.held {
+            while *next <= now {
+                out.push(*i);
+                *next += self.rate;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moves_and_clamps() {
+        let mut n = Nav::new(vec![3]);
+        n.input(Input::Left);
+        assert_eq!(n.item(), 0);
+        for _ in 0..10 {
+            n.input(Input::Right);
+        }
+        assert_eq!(n.item(), 2);
+        n.input(Input::PageLeft);
+        assert_eq!(n.item(), 0);
+    }
+
+    #[test]
+    fn rows_skip_empty_and_remember_column() {
+        let mut n = Nav::new(vec![0, 10, 0, 4]);
+        assert_eq!(n.row(), 1);
+        n.input(Input::PageRight);
+        assert_eq!(n.item(), 5);
+        n.input(Input::Down);
+        assert_eq!((n.row(), n.item()), (3, 0));
+        n.input(Input::Down);
+        assert_eq!(n.row(), 3);
+        n.input(Input::Up);
+        assert_eq!((n.row(), n.item()), (1, 5));
+        n.input(Input::Up);
+        assert_eq!(n.row(), 1);
+    }
+
+    #[test]
+    fn accept_opens_detail_then_launches() {
+        let mut n = Nav::new(vec![2]);
+        n.input(Input::Right);
+        assert_eq!(n.input(Input::Accept), Command::None);
+        assert_eq!(n.screen, Screen::Detail);
+        n.input(Input::Right);
+        assert_eq!(n.input(Input::Accept), Command::Launch { row: 0, item: 1 });
+        n.input(Input::Back);
+        assert_eq!(n.screen, Screen::Library);
+        assert_eq!(
+            n.input(Input::Favorite),
+            Command::ToggleFavorite { row: 0, item: 1 }
+        );
+    }
+
+    #[test]
+    fn menu_and_empty_library() {
+        let mut n = Nav::new(vec![0, 0]);
+        assert!(n.is_empty());
+        assert_eq!(n.input(Input::Accept), Command::None);
+        n.input(Input::Menu);
+        assert_eq!(n.screen, Screen::QuickMenu);
+        n.input(Input::Back);
+        assert_eq!(n.screen, Screen::Library);
+    }
+
+    #[test]
+    fn set_rows_keeps_position_in_range() {
+        let mut n = Nav::new(vec![10]);
+        n.input(Input::PageRight);
+        n.input(Input::PageRight);
+        n.set_rows(vec![3]);
+        assert_eq!(n.item(), 2);
+    }
+
+    #[test]
+    fn repeat_after_delay() {
+        let ms = Duration::from_millis;
+        let mut r = Repeat::new(ms(300), ms(100));
+        r.press(Input::Right, ms(0));
+        assert!(r.tick(ms(299)).is_empty());
+        assert_eq!(r.tick(ms(300)), vec![Input::Right]);
+        assert_eq!(r.tick(ms(520)).len(), 2);
+        r.release(Input::Right);
+        assert!(r.tick(ms(1000)).is_empty());
+        r.press(Input::Accept, ms(0));
+        assert!(r.tick(ms(1000)).is_empty());
+    }
+}

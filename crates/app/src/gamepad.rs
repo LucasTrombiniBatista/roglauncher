@@ -1,19 +1,19 @@
 //! Controle via gilrs (XInput, que funciona com o launcher em segundo plano).
 //!
-//! Com o launcher na frente, os botões viram teclas da interface.
-//! Durante o jogo, só o atalho configurado é ouvido: segurar volta ao launcher
-//! e segurar mais tempo fecha o jogo.
+//! Com o launcher na frente, os botões viram comandos da interface, com repetição
+//! ao segurar direções. Durante o jogo, só o atalho configurado é ouvido.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gilrs::{Button, EventType, Gilrs};
+use gilrs::{Axis, Button, EventType, Gilrs};
+use rl_core::nav::{Input, Repeat};
 use rl_core::{HoldAction, HoldTracker, Hotkey, PadButton};
-use slint::platform::Key;
-use slint::ComponentHandle;
 
 use crate::MainWindow;
 
 pub const WINDOW_TITLE: &str = "RogLauncher";
+const STICK: f32 = 0.6;
 
 fn to_gilrs(b: PadButton) -> Button {
     match b {
@@ -26,21 +26,49 @@ fn to_gilrs(b: PadButton) -> Button {
     }
 }
 
-fn ui_key(b: Button) -> Option<slint::SharedString> {
+fn to_input(b: Button) -> Option<Input> {
     Some(match b {
-        Button::DPadLeft => Key::LeftArrow.into(),
-        Button::DPadRight => Key::RightArrow.into(),
-        Button::DPadUp => Key::UpArrow.into(),
-        Button::DPadDown => Key::DownArrow.into(),
-        Button::South => Key::Return.into(),
-        Button::East => Key::Escape.into(),
+        Button::DPadLeft => Input::Left,
+        Button::DPadRight => Input::Right,
+        Button::DPadUp => Input::Up,
+        Button::DPadDown => Input::Down,
+        Button::South => Input::Accept,
+        Button::East => Input::Back,
+        Button::North => Input::Favorite,
+        Button::LeftTrigger => Input::PageLeft,
+        Button::RightTrigger => Input::PageRight,
+        Button::Start => Input::Menu,
         _ => return None,
     })
 }
 
-pub fn start(ui: slint::Weak<MainWindow>, hotkey: Hotkey) -> Option<slint::Timer> {
+/// Direção do analógico esquerdo, se passou do limite.
+fn stick_dir(x: f32, y: f32) -> Option<Input> {
+    if x.abs() < STICK && y.abs() < STICK {
+        return None;
+    }
+    Some(if x.abs() > y.abs() {
+        if x > 0.0 {
+            Input::Right
+        } else {
+            Input::Left
+        }
+    } else if y > 0.0 {
+        Input::Up
+    } else {
+        Input::Down
+    })
+}
+
+pub fn start(
+    ui: slint::Weak<MainWindow>,
+    hotkey: Hotkey,
+    handle: Rc<dyn Fn(Input)>,
+) -> Option<slint::Timer> {
     let mut gilrs = Gilrs::new().ok()?;
     let mut tracker = HoldTracker::default();
+    let mut repeat = Repeat::default();
+    let mut stick: Option<Input> = None;
     let combo: Vec<Button> = hotkey.buttons.iter().copied().map(to_gilrs).collect();
     let t0 = Instant::now();
     let timer = slint::Timer::default();
@@ -48,27 +76,55 @@ pub fn start(ui: slint::Weak<MainWindow>, hotkey: Hotkey) -> Option<slint::Timer
         slint::TimerMode::Repeated,
         Duration::from_millis(8),
         move || {
+            let now = t0.elapsed();
             let in_front = rl_system::window::launcher_is_foreground();
-            while let Some(ev) = gilrs.next_event() {
-                let EventType::ButtonPressed(b, _) = ev.event else {
-                    continue;
-                };
-                if !in_front || combo.contains(&b) {
-                    continue;
-                }
-                if let (Some(k), Some(ui)) = (ui_key(b), ui.upgrade()) {
-                    let w = ui.window();
-                    w.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: k.clone() });
-                    w.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: k });
-                }
-            }
-
-            let held = !combo.is_empty()
+            let combo_held = !combo.is_empty()
                 && gilrs
                     .gamepads()
                     .any(|(_, pad)| combo.iter().all(|b| pad.is_pressed(*b)));
-            let now = t0.elapsed().as_millis() as u64;
-            let Some(action) = tracker.update(&hotkey, held, now) else {
+
+            while let Some(ev) = gilrs.next_event() {
+                if !in_front {
+                    continue;
+                }
+                match ev.event {
+                    // Start sozinho abre o menu; com Select ele é parte do atalho.
+                    EventType::ButtonPressed(b, _) if !(combo_held && combo.contains(&b)) => {
+                        if let Some(i) = to_input(b) {
+                            handle(i);
+                            repeat.press(i, now);
+                        }
+                    }
+                    EventType::ButtonReleased(b, _) => {
+                        if let Some(i) = to_input(b) {
+                            repeat.release(i);
+                        }
+                    }
+                    EventType::AxisChanged(Axis::LeftStickX | Axis::LeftStickY, _, _) => {
+                        let pad = gilrs.gamepad(ev.id);
+                        let dir =
+                            stick_dir(pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY));
+                        if dir != stick {
+                            if let Some(old) = stick {
+                                repeat.release(old);
+                            }
+                            if let Some(d) = dir {
+                                handle(d);
+                                repeat.press(d, now);
+                            }
+                            stick = dir;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if in_front {
+                for i in repeat.tick(now) {
+                    handle(i);
+                }
+            }
+
+            let Some(action) = tracker.update(&hotkey, combo_held, now.as_millis() as u64) else {
                 return;
             };
             let Some(ui) = ui.upgrade() else { return };
@@ -76,7 +132,9 @@ pub fn start(ui: slint::Weak<MainWindow>, hotkey: Hotkey) -> Option<slint::Timer
                 HoldAction::ReturnToLauncher => {
                     if !in_front {
                         rl_system::window::bring_to_front(WINDOW_TITLE);
-                        ui.set_status("Jogo continua aberto. Segure de novo para fechá-lo.".into());
+                        ui.set_status(
+                            "O jogo continua aberto. Segure de novo para fechá-lo.".into(),
+                        );
                     }
                 }
                 HoldAction::CloseGame => {

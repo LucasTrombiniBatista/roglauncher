@@ -1,97 +1,247 @@
-// Estante, tema Carmim. Primeira versão: uma fileira por sistema.
+import { Theme } from "theme.slint";
+export { Theme }
 
-export struct GameItem {
-    title: string,
-    system: string,
+export struct RowItem { name: string, count: int }
+export struct GameItem { title: string, system: string, tint: color, favorite: bool }
+
+// Telas: 0 biblioteca, 1 detalhe, 2 menu rápido, 3 erro.
+
+component Hint inherits Text {
+    font-size: Theme.small;
+    color: Theme.muted;
 }
 
-export global Theme {
-    in-out property <color> accent: #D11536;
-    in-out property <color> base: #0A0406;
-    in-out property <color> card: #160A0E;
-    in-out property <color> text: #F5EAEC;
-    in-out property <color> muted: #9A7C84;
+component Spine inherits Rectangle {
+    in property <GameItem> game;
+    in property <bool> selected;
+    width: selected ? 190px : 46px;
+    height: selected ? 270px : 230px;
+    border-radius: 3px;
+    background: selected ? @linear-gradient(180deg, game.tint 0%, Theme.accent-dark 100%) : game.tint.darker(0.55);
+    border-width: selected ? 3px : 0px;
+    border-color: Theme.text;
+    animate width, height { duration: Theme.move; easing: ease-out; }
+
+    Text {
+        text: game.title;
+        color: Theme.text;
+        font-size: selected ? 18px : 12px;
+        font-weight: selected ? 700 : 400;
+        wrap: selected ? word-wrap : no-wrap;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: selected ? parent.width - 20px : parent.height - 24px;
+        transform-rotation: selected ? 0deg : -90deg;
+    }
+    if game.favorite: Text {
+        x: parent.width - 18px; y: 6px;
+        text: "★"; color: Theme.text; font-size: 12px;
+    }
 }
 
 export component MainWindow inherits Window {
     title: "RogLauncher";
-    background: @radial-gradient(circle, #2A0710 0%, #050203 100%);
+    default-font-family: Theme.font;
+    background: @radial-gradient(circle, Theme.room-center 0%, Theme.room-edge 100%);
     preferred-width: 1280px;
     preferred-height: 720px;
 
-    in property <[GameItem]> games;
+    in property <[RowItem]> rows;
+    in property <int> row-index;
+    in property <[GameItem]> items;      // só a janela visível da fileira
+    in property <int> item-index;        // posição do foco dentro de `items`
+    in property <int> item-total;
+    in property <int> item-number;       // posição real na fileira, começando em 1
+    in property <GameItem> current;
+    in property <int> screen;
     in property <string> status;
-    in-out property <int> selected: 0;
-    callback launch(int);
-    callback open-armoury();
+    in property <string> error-text;
+    in property <string> launching;      // jogo sendo aberto; vazio = nada
+    in property <bool> empty;
+
+    callback key(string);
 
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(e) => {
-            if (e.text == Key.RightArrow) { root.selected = Math.min(root.selected + 1, root.games.length - 1); return accept; }
-            if (e.text == Key.LeftArrow) { root.selected = Math.max(root.selected - 1, 0); return accept; }
-            if (e.text == Key.Return || e.text == " ") { root.launch(root.selected); return accept; }
-            if (e.text == "a") { root.open-armoury(); return accept; }
+            if (e.text == Key.LeftArrow) { root.key("left"); return accept; }
+            if (e.text == Key.RightArrow) { root.key("right"); return accept; }
+            if (e.text == Key.UpArrow) { root.key("up"); return accept; }
+            if (e.text == Key.DownArrow) { root.key("down"); return accept; }
+            if (e.text == Key.Return || e.text == " ") { root.key("a"); return accept; }
+            if (e.text == Key.Escape || e.text == Key.Backspace) { root.key("b"); return accept; }
+            if (e.text == "f" || e.text == "y") { root.key("y"); return accept; }
+            if (e.text == "q" || e.text == Key.PageUp) { root.key("lb"); return accept; }
+            if (e.text == "e" || e.text == Key.PageDown) { root.key("rb"); return accept; }
+            if (e.text == Key.Tab || e.text == "m") { root.key("start"); return accept; }
+            if (e.text == "c") { root.key("armoury"); return accept; }
             reject
         }
     }
 
-    Text {
-        x: 60px; y: 40px;
-        text: "Biblioteca";
-        font-size: 32px; font-weight: 700;
-        color: Theme.text;
-    }
-
-    shelf := Flickable {
-        x: 0px; y: 140px; width: root.width; height: 360px;
-        content-x: Math.min(0px, root.width / 2 - 100px - root.selected * 80px);
-        animate content-x { duration: 160ms; easing: ease-out; }
-
-        for g[i] in root.games: Rectangle {
-            property <bool> sel: i == root.selected;
-            x: i * 80px + (i > root.selected ? 140px : 0px);
-            y: sel ? 0px : 40px;
-            width: sel ? 200px : 70px;
-            height: sel ? 300px : 260px;
-            background: sel ? @linear-gradient(180deg, Theme.accent 0%, #4A0512 100%) : Theme.card;
-            border-width: sel ? 2px : 0px;
-            border-color: Theme.text;
-            border-radius: 3px;
-            animate x, y, width, height { duration: 160ms; easing: ease-out; }
+    // Coleções e sistemas
+    Rectangle {
+        x: 0; y: 0; width: 250px; height: root.height;
+        background: Theme.room-edge;
+        VerticalLayout {
+            padding-top: 40px;
+            spacing: 2px;
+            alignment: start;
             Text {
-                text: g.title;
-                color: Theme.text;
-                font-size: sel ? 18px : 13px;
-                wrap: word-wrap;
-                width: parent.width - 16px;
-                horizontal-alignment: center;
-                transform-rotation: sel ? 0deg : -90deg;
+                text: "  BIBLIOTECA";
+                font-size: Theme.label; font-weight: 700; color: Theme.muted;
+                letter-spacing: 2px;
+            }
+            for r[i] in root.rows: Rectangle {
+                height: 46px;
+                background: i == root.row-index ? Theme.accent : transparent;
+                animate background { duration: Theme.move; }
+                HorizontalLayout {
+                    padding-left: 24px; padding-right: 20px;
+                    Text {
+                        text: r.name; vertical-alignment: center;
+                        font-size: Theme.body; font-weight: i == root.row-index ? 700 : 400;
+                        color: i == root.row-index ? #FFFFFF : Theme.text-soft;
+                    }
+                    Text {
+                        text: r.count; vertical-alignment: center; horizontal-alignment: right;
+                        font-size: Theme.small;
+                        color: i == root.row-index ? #FFFFFF : Theme.muted;
+                    }
+                }
             }
         }
     }
 
-    Rectangle { x: 0px; y: 500px; width: root.width; height: 10px; background: #2E1018; }
+    // Estante
+    Rectangle {
+        x: 250px; y: 0; width: root.width - 250px; height: root.height;
+        clip: true;
 
-    if root.games.length > 0: Text {
-        x: 60px; y: 540px;
-        text: root.games[root.selected].title;
-        font-size: 26px; font-weight: 700; color: Theme.text;
-    }
-    if root.games.length > 0: Text {
-        x: 60px; y: 578px;
-        text: root.games[root.selected].system;
-        font-size: 16px; color: Theme.muted;
-    }
-    if root.games.length == 0: Text {
-        x: 60px; y: 540px;
-        text: "Nenhum jogo encontrado. Cadastre emuladores em emuladores.toml ou instale jogos na Steam.";
-        font-size: 18px; color: Theme.muted;
+        Text {
+            x: Theme.margin; y: 40px;
+            text: root.rows.length > 0 ? root.rows[root.row-index].name : "";
+            font-size: Theme.title; font-weight: 700; color: Theme.text;
+        }
+        Hint {
+            x: Theme.margin; y: 86px;
+            text: root.item-total > 0 ? root.item-number + " de " + root.item-total : "";
+        }
+
+        property <length> step: 50px;
+        property <length> sel-w: 190px;
+        property <length> center-x: (self.width - sel-w) / 2;
+
+        for g[i] in root.items: Spine {
+            game: g;
+            selected: i == root.item-index;
+            x: center-x + (i - root.item-index) * step + (i > root.item-index ? sel-w - step + 10px : 0px) - (i < root.item-index ? 10px : 0px);
+            y: 430px - self.height;
+            animate x { duration: Theme.move; easing: ease-out; }
+        }
+
+        Rectangle { x: 0; y: 430px; width: parent.width; height: 12px; background: Theme.shelf; }
+        Rectangle { x: 0; y: 442px; width: parent.width; height: 18px; background: @linear-gradient(180deg, #00000088 0%, transparent 100%); }
+
+        if !root.empty: Text {
+            x: Theme.margin; y: 480px; width: parent.width - 2 * Theme.margin;
+            text: root.current.title; font-size: Theme.heading; font-weight: 700; color: Theme.text; overflow: elide;
+        }
+        if !root.empty: Text {
+            x: Theme.margin; y: 518px;
+            text: root.current.system + (root.current.favorite ? "  ·  ★ favorito" : "");
+            font-size: Theme.body; color: Theme.text-soft;
+        }
+        if root.empty: VerticalLayout {
+            x: Theme.margin; y: 200px; width: parent.width - 2 * Theme.margin;
+            spacing: 10px;
+            Text { text: "Nenhum jogo ainda"; font-size: Theme.heading; font-weight: 700; color: Theme.text; }
+            Text {
+                text: "Instale jogos na Steam ou coloque ROMs nas pastas do EmuDeck. O launcher procura de novo toda vez que abre.";
+                wrap: word-wrap; font-size: Theme.body; color: Theme.text-soft;
+            }
+        }
+
+        Hint {
+            x: Theme.margin; y: root.height - 44px;
+            text: root.status != "" ? root.status : "◀ ▶ escolher   ▲ ▼ coleção   LB/RB pular   Ⓐ detalhes   Ⓨ favorito   Start menu";
+        }
     }
 
-    Text {
-        x: 60px; y: root.height - 44px;
-        text: "◀ ▶ escolher   Ⓐ Jogar   " + root.status;
-        font-size: 14px; color: Theme.muted;
+    // Detalhe
+    if root.screen == 1: Rectangle {
+        background: Theme.base.with-alpha(0.97);
+        Rectangle {
+            x: Theme.margin; y: 70px; width: 300px; height: 420px;
+            border-radius: 4px;
+            background: @linear-gradient(180deg, root.current.tint 0%, Theme.accent-dark 100%);
+            border-width: 2px; border-color: Theme.text;
+            Text {
+                text: root.current.title; width: parent.width - 30px; wrap: word-wrap;
+                horizontal-alignment: center; font-size: 22px; font-weight: 700; color: Theme.text;
+            }
+        }
+        VerticalLayout {
+            x: 400px; y: 70px; width: root.width - 460px;
+            spacing: 14px; alignment: start;
+            Text { text: root.current.title; font-size: 40px; font-weight: 700; color: Theme.text; wrap: word-wrap; }
+            Text { text: root.current.system; font-size: 18px; color: Theme.text-soft; }
+            Rectangle { height: 20px; }
+            HorizontalLayout {
+                spacing: 12px; alignment: start;
+                Rectangle {
+                    width: 200px; height: 56px; border-radius: Theme.radius; background: Theme.accent;
+                    Text { text: "Ⓐ  Jogar"; font-size: 18px; font-weight: 700; color: #FFFFFF; }
+                }
+                Rectangle {
+                    width: 220px; height: 56px; border-radius: Theme.radius; background: Theme.panel;
+                    Text { text: root.current.favorite ? "Ⓨ  Tirar dos favoritos" : "Ⓨ  Favoritar"; font-size: Theme.body; color: Theme.text; }
+                }
+            }
+        }
+        Hint { x: Theme.margin; y: root.height - 44px; text: "Ⓐ Jogar   Ⓨ Favorito   Ⓑ Voltar"; }
+    }
+
+    // Menu rápido (os ajustes de verdade entram na etapa 4)
+    if root.screen == 2: Rectangle {
+        background: #000000aa;
+        Rectangle {
+            x: root.width - 420px; y: 0; width: 420px; height: root.height;
+            background: Theme.card;
+            VerticalLayout {
+                padding: 32px; spacing: 10px; alignment: start;
+                Text { text: "Ajustes rápidos"; font-size: Theme.heading; font-weight: 700; color: Theme.text; }
+                for label in ["Volume", "Brilho", "Bateria", "Armoury Crate  (tecla C)", "Suspender", "Desligar"]: Rectangle {
+                    height: 54px; border-radius: Theme.radius; background: Theme.panel;
+                    Text { x: 18px; text: label; font-size: Theme.body; color: Theme.text; }
+                }
+            }
+        }
+        Hint { x: Theme.margin; y: root.height - 44px; text: "Ⓑ Voltar"; }
+    }
+
+    // Erro
+    if root.screen == 3: Rectangle {
+        background: Theme.base.with-alpha(0.96);
+        VerticalLayout {
+            x: Theme.margin; y: 200px; width: root.width - 2 * Theme.margin;
+            spacing: 14px; alignment: start;
+            Text { text: "Não deu para abrir"; font-size: 36px; font-weight: 700; color: Theme.text; }
+            Text { text: root.error-text; font-size: 18px; color: Theme.text-soft; wrap: word-wrap; }
+            Rectangle { height: 3px; width: 120px; background: Theme.accent; }
+        }
+        Hint { x: Theme.margin; y: root.height - 44px; text: "Ⓑ Voltar à biblioteca"; }
+    }
+
+    // Abrindo / jogando
+    if root.launching != "": Rectangle {
+        background: Theme.base.with-alpha(0.92);
+        VerticalLayout {
+            alignment: center; spacing: 12px;
+            Text { text: "Jogando"; horizontal-alignment: center; font-size: Theme.small; color: Theme.muted; letter-spacing: 2px; }
+            Text { text: root.launching; horizontal-alignment: center; font-size: 34px; font-weight: 700; color: Theme.text; }
+            Text { text: "Segure Select + Start no jogo para voltar aqui."; horizontal-alignment: center; font-size: Theme.body; color: Theme.text-soft; }
+        }
     }
 }

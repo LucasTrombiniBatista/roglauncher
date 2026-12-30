@@ -15,7 +15,7 @@ São 14 semanas a cerca de 10 horas cada, de 04/01 a 11/04/2027 (data de início
 ## Etapa 0: protótipo de risco
 
 - [ ] Anotar versão do Windows, se há a opção de tela cheia e onde ficam as pastas do EmuDeck
-- [ ] Criar o workspace Cargo e o CI (`fmt`, `clippy`, `test`, build Windows)
+- [x] Criar o workspace Cargo e o CI (`fmt`, `clippy`, `test`, build Windows)
 - [ ] Janela Slint em tela cheia que responde ao controle via gilrs
 - [ ] Abrir um jogo de PS2 e detectar o fim do processo
 - [ ] Abrir um jogo da Steam por `steam://rungameid` e detectar o fim; testar o valor `RunningAppID` no registro
@@ -27,11 +27,11 @@ São 14 semanas a cerca de 10 horas cada, de 04/01 a 11/04/2027 (data de início
 
 ## Etapa 1: navegação
 
-- [ ] Tokens visuais: cores, tipografia, espaçamentos
+- [x] Tokens visuais: cores, tipografia, espaçamentos
 - [ ] Fileira de capas com foco evidente e fundo contextual
-- [ ] Repetição ao segurar direção; A, B, Y, LB, RB e Start
-- [ ] Telas de detalhe e de erro
-- [ ] Testes da lógica de foco
+- [x] Repetição ao segurar direção; A, B, Y, LB, RB e Start
+- [x] Telas de detalhe e de erro
+- [x] Testes da lógica de foco
 - [ ] Medir fluidez e memória com 500 itens falsos
 
 **Pronto quando:** 60 quadros por segundo e até 150 MB no Ally.

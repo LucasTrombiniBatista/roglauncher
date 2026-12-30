@@ -5,6 +5,7 @@ use std::process::Command;
 
 use rl_core::{EmulatorConfig, Game, Launch, SteamMode};
 
+pub mod session;
 pub mod window;
 
 /// O que será executado, já resolvido. Separado da execução para poder testar.
@@ -53,7 +54,9 @@ pub fn plan(game: &Game, emus: &EmulatorConfig, steam: SteamMode) -> anyhow::Res
     })
 }
 
-pub fn execute(p: &Plan) -> anyhow::Result<()> {
+/// Executa o plano e devolve como acompanhar o jogo.
+pub fn execute(p: &Plan, steam_app: Option<u32>) -> anyhow::Result<session::Session> {
+    use session::Session;
     match p {
         Plan::Run { program, args } => {
             let mut cmd = Command::new(program);
@@ -61,18 +64,26 @@ pub fn execute(p: &Plan) -> anyhow::Result<()> {
             if let Some(dir) = program.parent() {
                 cmd.current_dir(dir);
             }
-            cmd.spawn()?;
+            let child = cmd.spawn()?;
+            Ok(Session::Process {
+                child,
+                started: std::time::Instant::now(),
+            })
         }
         Plan::Open { targets } => {
             for (i, t) in targets.iter().enumerate() {
                 if i > 0 {
+                    // Dá tempo ao Big Picture de abrir antes de pedir o jogo.
                     std::thread::sleep(std::time::Duration::from_millis(1500));
                 }
                 open_uri(t)?;
             }
+            Ok(match steam_app {
+                Some(id) => Session::Steam(session::SteamWatch::new(id, std::time::Instant::now())),
+                None => Session::Untracked,
+            })
         }
     }
-    Ok(())
 }
 
 /// Protocolos aceitos para abrir pelo Windows.
