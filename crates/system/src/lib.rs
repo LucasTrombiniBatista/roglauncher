@@ -5,6 +5,7 @@ use std::process::Command;
 
 use rl_core::{EmulatorConfig, Game, Launch, SteamMode};
 
+pub mod armoury;
 pub mod device;
 pub mod install;
 pub mod secrets;
@@ -132,18 +133,7 @@ fn open_uri(target: &str) -> anyhow::Result<()> {
 
 /// Abre o Armoury Crate. Ajustes de hardware ficam com ele.
 pub fn open_armoury_crate() -> anyhow::Result<()> {
-    // App da Microsoft Store: abre pelo AppUserModelID via shell:AppsFolder.
-    #[cfg(windows)]
-    {
-        Command::new("explorer.exe")
-            .arg(r"shell:AppsFolder\B9ECED6F.ArmouryCrate_qmba6cd70vzyy!App")
-            .spawn()?;
-        return Ok(());
-    }
-    #[allow(unreachable_code)]
-    {
-        anyhow::bail!("Armoury Crate só existe no Windows")
-    }
+    armoury::open().map(|_| ())
 }
 
 pub fn exists(p: &Path) -> bool {
