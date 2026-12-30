@@ -9,6 +9,7 @@ rl-core = { path = "../core" }
 rl-sources = { path = "../sources" }
 rl-system = { path = "../system" }
 rl-art = { path = "../art" }
+rl-update = { path = "../update" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 anyhow.workspace = true
 rfd = "0.15"

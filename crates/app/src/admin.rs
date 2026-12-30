@@ -194,6 +194,7 @@ pub enum Effect {
     ClearCovers,
     OpenArmoury,
     ToggleStartup,
+    CheckUpdate,
     /// Aplica na hora, sem salvar.
     PreviewTheme(ThemeSettings),
     SaveTheme(ThemeSettings),
@@ -221,6 +222,8 @@ pub struct Admin {
     pub theme: ThemeSettings,
     /// Abre sozinho ao entrar no Windows, informado pelo app.
     pub startup: bool,
+    /// Estado da atualização, informado pelo app.
+    pub update: String,
 }
 
 pub struct ListRow {
@@ -241,6 +244,7 @@ impl Default for Admin {
             device: Vec::new(),
             theme: ThemeSettings::default(),
             startup: false,
+            update: String::new(),
         }
     }
 }
@@ -312,6 +316,11 @@ impl Admin {
                 out.push(ListRow {
                     title: "Abrir ao entrar no Windows".into(),
                     detail: if self.startup { "sim" } else { "não" }.into(),
+                    warn: false,
+                });
+                out.push(ListRow {
+                    title: "Procurar atualização".into(),
+                    detail: self.update.clone(),
                     warn: false,
                 });
                 for (label, value) in self.device.iter().chain(&[(
@@ -450,6 +459,7 @@ impl Admin {
                 return match self.focus {
                     0 => Effect::OpenArmoury,
                     1 => Effect::ToggleStartup,
+                    2 => Effect::CheckUpdate,
                     _ => Effect::None,
                 };
             }
@@ -1149,10 +1159,12 @@ mod tests {
         };
         a.input(Input::PageLeft, &g, &e);
         assert_eq!(a.tab, Tab::Device);
-        assert_eq!(a.rows(&g, &e).len(), 4);
+        assert_eq!(a.rows(&g, &e).len(), 5);
         assert_eq!(a.input(Input::Accept, &g, &e), Effect::OpenArmoury);
         a.input(Input::Down, &g, &e);
         assert_eq!(a.input(Input::Accept, &g, &e), Effect::ToggleStartup);
+        a.input(Input::Down, &g, &e);
+        assert_eq!(a.input(Input::Accept, &g, &e), Effect::CheckUpdate);
         a.input(Input::Down, &g, &e);
         assert_eq!(a.input(Input::Accept, &g, &e), Effect::None);
         a.input(Input::PageRight, &g, &e);

@@ -14,7 +14,10 @@ Launcher de tela cheia para o ROG Ally no Windows 11, feito em Rust e Slint. Jun
 ## Privacidade e segurança
 
 - Roda sem administrador e não executa comandos de shell.
-- Sem telemetria. A única conexão de rede é com o SteamGridDB, e só se você cadastrar uma chave; sai apenas o nome do jogo.
+- Sem telemetria. Há duas conexões de rede:
+  - o SteamGridDB, só se você cadastrar uma chave; sai apenas o nome do jogo;
+  - as releases deste repositório no GitHub, para a atualização automática; não sai nenhum dado seu.
+- A atualização só baixa do GitHub, confere o SHA-256 publicado na release e só troca o programa sem jogo aberto. Para desligar: `auto_update = false` em `%APPDATA%\RogLauncher\config\ajustes.toml`.
 - A chave do SteamGridDB fica no Gerenciador de Credenciais do Windows.
 - ROMs, BIOS e capas nunca entram no repositório.
 - O log local troca a pasta do usuário por `%USERPROFILE%` e esconde sequências com cara de chave.
@@ -24,6 +27,8 @@ Launcher de tela cheia para o ROG Ally no Windows 11, feito em Rust e Slint. Jun
 1. Baixe `roglauncher.exe` e abra. Ele pergunta se deve instalar; diga sim.
 2. Pronto: o programa vai para `%LOCALAPPDATA%\Programs\RogLauncher`, aparece no menu Iniciar e abre sozinho ao entrar no Windows.
 3. A Steam e as pastas do EmuDeck são encontradas sozinhas. Emuladores fora do EmuDeck: Configurações → Emuladores, ou `config/emuladores.exemplo.toml` como modelo.
+
+Atualizar: automático. O launcher procura versão nova ao abrir e em Configurações → Aparelho → Procurar atualização; baixa, confere e reinicia sozinho quando não há jogo aberto.
 
 Desinstalar: Configurações do Windows → Aplicativos → RogLauncher, ou `roglauncher.exe --desinstalar`. Seus jogos, capas e ajustes ficam em `%APPDATA%\RogLauncher`.
 
@@ -57,9 +62,10 @@ cargo run -p rl-system --example aparelho       # leituras de bateria, tela, vol
 | `crates/sources` | Steam (`libraryfolders.vdf`, `appmanifest`), ROMs e EmuDeck |
 | `crates/art` | Cache de capas e cliente do SteamGridDB |
 | `crates/system` | Abrir jogos, sessões, janelas, aparelho, credenciais e instalação |
+| `crates/update` | Atualização automática pelas releases do GitHub |
 | `crates/app` | Interface Slint e controle (gilrs) |
 
-A CI roda `cargo fmt --check`, `clippy -D warnings` e os testes no Windows a cada PR.
+A CI roda `cargo fmt --check`, `clippy -D warnings` e os testes no Windows a cada PR. Uma tag `v*` gera o executável e publica a release.
 
 ## Documentação
 

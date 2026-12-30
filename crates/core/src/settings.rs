@@ -10,6 +10,8 @@ pub struct Settings {
     pub hotkey: Hotkey,
     pub steam: SteamMode,
     pub theme: crate::theme::ThemeSettings,
+    /// Procura e instala versões novas sozinho (só na versão instalada).
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -18,6 +20,7 @@ impl Default for Settings {
             hotkey: Hotkey::default(),
             steam: SteamMode::BigPicture,
             theme: Default::default(),
+            auto_update: true,
         }
     }
 }
