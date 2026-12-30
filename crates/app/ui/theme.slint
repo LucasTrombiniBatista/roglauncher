@@ -1,8 +1,9 @@
-// Tokens visuais do tema Carmim. A personalização (etapa 5) troca estes valores.
+// Tokens visuais. Os valores abaixo são o tema Carmim; a Personalização troca tudo pelo Rust.
 
 export global Theme {
     in-out property <color> accent: #D11536;
     in-out property <color> accent-dark: #4A0512;
+    in-out property <color> on-accent: #FFFFFF;
     in-out property <color> base: #0A0406;
     in-out property <color> room-center: #2A0710;
     in-out property <color> room-edge: #050203;
@@ -13,17 +14,23 @@ export global Theme {
     in-out property <color> text-soft: #C2A9B0;
     in-out property <color> muted: #9A7C84;
 
-    in-out property <string> font: "Inter";
-    out property <length> title: 32px;
-    out property <length> heading: 24px;
-    out property <length> body: 16px;
-    out property <length> small: 14px;
-    out property <length> label: 11px;
+    in-out property <string> font: "Segoe UI";
+    /// Tamanho do texto: 0,9 pequeno, 1 médio, 1,15 grande.
+    in-out property <float> scale: 1.0;
+    out property <length> title: 32px * scale;
+    out property <length> heading: 24px * scale;
+    out property <length> body: 16px * scale;
+    out property <length> small: 14px * scale;
+    out property <length> label: 11px * scale;
+
+    /// Layout da biblioteca: 0 estante, 1 fileira.
+    in-out property <int> layout: 0;
+    in-out property <bool> animations: true;
+    out property <duration> move: animations ? 140ms : 0ms;
 
     out property <length> space-s: 8px;
     out property <length> space-m: 16px;
     out property <length> space-l: 32px;
     out property <length> margin: 60px;
     out property <length> radius: 6px;
-    out property <duration> move: 140ms;
 }

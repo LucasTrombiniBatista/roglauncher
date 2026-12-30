@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub hotkey: Hotkey,
     pub steam: SteamMode,
+    pub theme: crate::theme::ThemeSettings,
 }
 
 impl Default for Settings {
@@ -16,6 +17,7 @@ impl Default for Settings {
         Self {
             hotkey: Hotkey::default(),
             steam: SteamMode::BigPicture,
+            theme: Default::default(),
         }
     }
 }

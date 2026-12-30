@@ -4,18 +4,26 @@
 use std::path::PathBuf;
 
 use rl_core::nav::Input;
+use rl_core::theme::{Layout, TextSize, ThemeSettings, ACCENTS, BACKGROUNDS, FONTS, PRESETS};
 use rl_core::{args, EmulatorConfig, Game, GameKey, Launch, Origin, SystemConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Games,
     Emulators,
+    Appearance,
     Covers,
     Device,
 }
 
 impl Tab {
-    const ORDER: [Tab; 4] = [Tab::Games, Tab::Emulators, Tab::Covers, Tab::Device];
+    const ORDER: [Tab; 5] = [
+        Tab::Games,
+        Tab::Emulators,
+        Tab::Appearance,
+        Tab::Covers,
+        Tab::Device,
+    ];
     pub fn index(self) -> usize {
         Self::ORDER.iter().position(|t| *t == self).unwrap_or(0)
     }
@@ -115,6 +123,7 @@ pub enum FormKind {
     Game { replaces: Option<GameKey> },
     Emulator { replaces: Option<String> },
     ApiKey,
+    Appearance,
 }
 
 #[derive(Debug, Clone)]
@@ -133,6 +142,7 @@ impl Form {
             FormKind::Emulator { replaces: None } => "Adicionar sistema",
             FormKind::Emulator { .. } => "Editar sistema",
             FormKind::ApiKey => "Chave do SteamGridDB",
+            FormKind::Appearance => "Personalização",
         }
     }
 
@@ -183,6 +193,11 @@ pub enum Effect {
     FetchCovers,
     ClearCovers,
     OpenArmoury,
+    ToggleStartup,
+    /// Aplica na hora, sem salvar.
+    PreviewTheme(ThemeSettings),
+    SaveTheme(ThemeSettings),
+    RevertTheme,
 }
 
 /// Estado das capas, informado pelo app antes de desenhar.
@@ -202,6 +217,10 @@ pub struct Admin {
     pub covers: CoverInfo,
     /// Leituras do aparelho (rótulo, valor), informadas pelo app.
     pub device: Vec<(String, String)>,
+    /// Aparência salva, informada pelo app.
+    pub theme: ThemeSettings,
+    /// Abre sozinho ao entrar no Windows, informado pelo app.
+    pub startup: bool,
 }
 
 pub struct ListRow {
@@ -220,6 +239,8 @@ impl Default for Admin {
             message: String::new(),
             covers: CoverInfo::default(),
             device: Vec::new(),
+            theme: ThemeSettings::default(),
+            startup: false,
         }
     }
 }
@@ -265,13 +286,41 @@ impl Admin {
                     });
                 }
             }
+            Tab::Appearance => {
+                let t = &self.theme;
+                out.push(ListRow {
+                    title: "Personalizar aparência".into(),
+                    detail: format!(
+                        "{} · {} · {}",
+                        t.preset_name().unwrap_or("Personalizado"),
+                        t.font,
+                        if t.layout == Layout::Shelf {
+                            "Estante"
+                        } else {
+                            "Fileira"
+                        }
+                    ),
+                    warn: false,
+                });
+            }
             Tab::Device => {
                 out.push(ListRow {
                     title: "Abrir Armoury Crate".into(),
                     detail: "desempenho, ventoinha, TDP, RGB e botões".into(),
                     warn: false,
                 });
-                for (label, value) in &self.device {
+                out.push(ListRow {
+                    title: "Abrir ao entrar no Windows".into(),
+                    detail: if self.startup { "sim" } else { "não" }.into(),
+                    warn: false,
+                });
+                for (label, value) in self.device.iter().chain(&[(
+                    "Sobre".to_string(),
+                    format!(
+                        "RogLauncher {} · MIT · interface feita com Slint",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                )]) {
                     out.push(ListRow {
                         title: label.clone(),
                         detail: value.clone(),
@@ -393,11 +442,15 @@ impl Admin {
                     _ => Effect::ClearCovers,
                 };
             }
+            Input::Accept if self.tab == Tab::Appearance => {
+                self.form = Some(appearance_form(&self.theme));
+                return Effect::None;
+            }
             Input::Accept if self.tab == Tab::Device => {
-                return if self.focus == 0 {
-                    Effect::OpenArmoury
-                } else {
-                    Effect::None
+                return match self.focus {
+                    0 => Effect::OpenArmoury,
+                    1 => Effect::ToggleStartup,
+                    _ => Effect::None,
                 };
             }
             Input::Accept => self.open_selected(games, emus),
@@ -418,7 +471,7 @@ impl Admin {
                 }
             }
             (Tab::Emulators, 0) => self.form = Some(emulator_form(None)),
-            (Tab::Covers | Tab::Device, _) => {}
+            (Tab::Covers | Tab::Device | Tab::Appearance, _) => {}
             (Tab::Emulators, n) => {
                 if let Some((id, s)) = emus.systems.iter().nth(n - 1) {
                     self.form = Some(emulator_form(Some((id, s))));
@@ -429,16 +482,25 @@ impl Admin {
 
     fn form_input(&mut self, i: Input, emus: &EmulatorConfig) -> Effect {
         let form = self.form.as_mut().expect("form");
+        let appearance = form.kind == FormKind::Appearance;
         match i {
             Input::Back => {
                 self.form = None;
-                return Effect::None;
+                // Sair sem salvar desfaz a prévia.
+                return if appearance {
+                    Effect::RevertTheme
+                } else {
+                    Effect::None
+                };
             }
             Input::Up => form.focus = form.focus.saturating_sub(1),
             Input::Down => form.focus = (form.focus + 1).min(form.fields.len() - 1),
             Input::Left | Input::Right => {
                 let step = if i == Input::Right { 1 } else { -1 };
                 form.fields[form.focus].cycle(step);
+                if appearance {
+                    return Effect::PreviewTheme(sync_appearance(form));
+                }
             }
             Input::Accept => {
                 let f = form.focused().clone();
@@ -455,7 +517,11 @@ impl Admin {
                     (FieldKind::File { folder }, _) => Effect::Pick { folder: *folder },
                     (FieldKind::Choice(_), _) => {
                         form.fields[form.focus].cycle(1);
-                        Effect::None
+                        if appearance {
+                            Effect::PreviewTheme(sync_appearance(form))
+                        } else {
+                            Effect::None
+                        }
                     }
                     (FieldKind::Button, id) => self.button(id, emus),
                 };
@@ -488,6 +554,7 @@ impl Admin {
             (FormKind::Emulator { replaces: Some(id) }, "excluir") => {
                 Ok(Effect::DeleteEmulator(id.clone()))
             }
+            (FormKind::Appearance, "salvar") => Ok(Effect::SaveTheme(theme_from_form(form))),
             (FormKind::ApiKey, "salvar") => match form.get("chave").trim() {
                 k if k.len() < 16 || !k.chars().all(|c| c.is_ascii_alphanumeric()) => {
                     Err("Essa não parece uma chave do SteamGridDB (32 letras e números).".into())
@@ -537,6 +604,134 @@ impl Admin {
 
     pub fn is_editing(&self) -> bool {
         self.form.as_ref().is_some_and(|f| f.editing)
+    }
+}
+
+fn opts(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(v, l)| (v.to_string(), l.to_string()))
+        .collect()
+}
+
+/// Inclui o valor atual na lista, caso tenha vindo editado à mão no arquivo.
+fn with_current(list: &[&str], current: &str) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = list
+        .iter()
+        .map(|c| (c.to_string(), c.to_string()))
+        .collect();
+    if !v.iter().any(|(c, _)| c.eq_ignore_ascii_case(current)) {
+        v.insert(0, (current.to_string(), current.to_string()));
+    }
+    v
+}
+
+fn appearance_form(t: &ThemeSettings) -> Form {
+    let mut presets: Vec<(String, String)> = PRESETS
+        .iter()
+        .map(|(n, _, _)| (n.to_string(), n.to_string()))
+        .collect();
+    presets.push(("custom".into(), "Personalizado".into()));
+    let size = match t.text_size {
+        TextSize::Small => "small",
+        TextSize::Medium => "medium",
+        TextSize::Large => "large",
+    };
+    let fields = vec![
+        Field::new(
+            "tema",
+            "Tema",
+            t.preset_name().unwrap_or("custom"),
+            FieldKind::Choice(presets),
+        ),
+        Field::new(
+            "cor",
+            "Cor principal",
+            t.accent.to_uppercase(),
+            FieldKind::Choice(with_current(&ACCENTS, &t.accent.to_uppercase())),
+        ),
+        Field::new(
+            "fundo",
+            "Cor de fundo",
+            t.background.to_uppercase(),
+            FieldKind::Choice(with_current(&BACKGROUNDS, &t.background.to_uppercase())),
+        ),
+        Field::new(
+            "fonte",
+            "Fonte",
+            t.font.clone(),
+            FieldKind::Choice(with_current(&FONTS, &t.font)),
+        ),
+        Field::new(
+            "tamanho",
+            "Tamanho do texto",
+            size,
+            FieldKind::Choice(opts(&[
+                ("small", "pequeno"),
+                ("medium", "médio"),
+                ("large", "grande"),
+            ])),
+        ),
+        Field::new(
+            "layout",
+            "Layout da biblioteca",
+            if t.layout == Layout::Shelf {
+                "shelf"
+            } else {
+                "row"
+            },
+            FieldKind::Choice(opts(&[("shelf", "Estante"), ("row", "Fileira")])),
+        ),
+        Field::new(
+            "animacoes",
+            "Animações",
+            if t.animations { "on" } else { "off" },
+            FieldKind::Choice(opts(&[("on", "completas"), ("off", "reduzidas")])),
+        ),
+        Field::new("salvar", "Salvar", "", FieldKind::Button),
+    ];
+    Form {
+        kind: FormKind::Appearance,
+        fields,
+        focus: 0,
+        editing: false,
+    }
+}
+
+/// Mantém tema e cores coerentes depois de uma troca, e devolve a aparência resultante.
+fn sync_appearance(form: &mut Form) -> ThemeSettings {
+    match form.focused().id {
+        "tema" => {
+            if let Some((_, a, b)) = PRESETS.iter().find(|(n, _, _)| *n == form.get("tema")) {
+                form.set("cor", a.to_string());
+                form.set("fundo", b.to_string());
+            }
+        }
+        "cor" | "fundo" => {
+            let t = theme_from_form(form);
+            form.set("tema", t.preset_name().unwrap_or("custom").to_string());
+        }
+        _ => {}
+    }
+    theme_from_form(form)
+}
+
+fn theme_from_form(f: &Form) -> ThemeSettings {
+    ThemeSettings {
+        accent: f.get("cor").to_string(),
+        background: f.get("fundo").to_string(),
+        font: f.get("fonte").to_string(),
+        text_size: match f.get("tamanho") {
+            "small" => TextSize::Small,
+            "large" => TextSize::Large,
+            _ => TextSize::Medium,
+        },
+        layout: if f.get("layout") == "row" {
+            Layout::Row
+        } else {
+            Layout::Shelf
+        },
+        animations: f.get("animacoes") != "off",
     }
 }
 
@@ -954,12 +1149,45 @@ mod tests {
         };
         a.input(Input::PageLeft, &g, &e);
         assert_eq!(a.tab, Tab::Device);
-        assert_eq!(a.rows(&g, &e).len(), 2);
+        assert_eq!(a.rows(&g, &e).len(), 4);
         assert_eq!(a.input(Input::Accept, &g, &e), Effect::OpenArmoury);
+        a.input(Input::Down, &g, &e);
+        assert_eq!(a.input(Input::Accept, &g, &e), Effect::ToggleStartup);
         a.input(Input::Down, &g, &e);
         assert_eq!(a.input(Input::Accept, &g, &e), Effect::None);
         a.input(Input::PageRight, &g, &e);
         assert_eq!(a.tab, Tab::Games);
+    }
+
+    #[test]
+    fn appearance_preview_save_and_revert() {
+        let (g, e) = (games(), EmulatorConfig::default());
+        let mut a = Admin::default();
+        a.input(Input::PageRight, &g, &e);
+        a.input(Input::PageRight, &g, &e);
+        assert_eq!(a.tab, Tab::Appearance);
+        a.input(Input::Accept, &g, &e);
+        // Tema seguinte: Estante, com as cores dele.
+        match a.input(Input::Right, &g, &e) {
+            Effect::PreviewTheme(t) => {
+                assert_eq!(t.accent, "#E86A33");
+                assert_eq!(t.preset_name(), Some("Estante"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Trocar a cor vira tema personalizado.
+        focus_field(&mut a, "cor");
+        a.input(Input::Right, &g, &e);
+        assert_eq!(a.form.as_ref().unwrap().get("tema"), "custom");
+        focus_field(&mut a, "layout");
+        a.input(Input::Right, &g, &e);
+        focus_field(&mut a, "salvar");
+        match a.input(Input::Accept, &g, &e) {
+            Effect::SaveTheme(t) => assert_eq!(t.layout, Layout::Row),
+            other => panic!("{other:?}"),
+        }
+        a.input(Input::Accept, &g, &e);
+        assert_eq!(a.input(Input::Back, &g, &e), Effect::RevertTheme);
     }
 
     #[test]

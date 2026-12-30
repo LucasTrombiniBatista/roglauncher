@@ -18,8 +18,10 @@ component Hint inherits Text {
 component Spine inherits Rectangle {
     in property <GameItem> game;
     in property <bool> selected;
-    width: selected ? 190px : 46px;
-    height: selected ? 270px : 230px;
+    // Layout Fileira: todas as capas de frente.
+    property <bool> flat: Theme.layout == 1;
+    width: selected ? 190px : flat ? 130px : 46px;
+    height: selected ? 270px : flat ? 195px : 230px;
     border-radius: 3px;
     background: selected ? @linear-gradient(180deg, game.tint 0%, Theme.accent-dark 100%) : game.tint.darker(0.55);
     clip: true;
@@ -31,19 +33,19 @@ component Spine inherits Rectangle {
         image-fit: cover;
     }
     // Lombada com capa: escurece para o título ficar legível.
-    if game.has-cover && !selected: Rectangle { background: #000000aa; }
+    if game.has-cover && !selected: Rectangle { background: flat ? #00000055 : #000000aa; }
 
-    if !(game.has-cover && selected): Text {
+    if !(game.has-cover && (selected || flat)): Text {
         text: game.title;
         color: Theme.text;
-        font-size: selected ? 18px : 12px;
+        font-size: selected ? 18px : flat ? 13px : 12px;
         font-weight: selected ? 700 : 400;
-        wrap: selected ? word-wrap : no-wrap;
+        wrap: selected || flat ? word-wrap : no-wrap;
         overflow: elide;
         horizontal-alignment: center;
         vertical-alignment: center;
-        width: selected ? parent.width - 20px : parent.height - 24px;
-        transform-rotation: selected ? 0deg : -90deg;
+        width: selected || flat ? parent.width - 20px : parent.height - 24px;
+        transform-rotation: selected || flat ? 0deg : -90deg;
     }
     if game.favorite: Text {
         x: parent.width - 18px; y: 6px;
@@ -148,12 +150,12 @@ export component MainWindow inherits Window {
                     Text {
                         text: r.name; vertical-alignment: center;
                         font-size: Theme.body; font-weight: i == root.row-index ? 700 : 400;
-                        color: i == root.row-index ? #FFFFFF : Theme.text-soft;
+                        color: i == root.row-index ? Theme.on-accent : Theme.text-soft;
                     }
                     Text {
                         text: r.count; vertical-alignment: center; horizontal-alignment: right;
                         font-size: Theme.small;
-                        color: i == root.row-index ? #FFFFFF : Theme.muted;
+                        color: i == root.row-index ? Theme.on-accent : Theme.muted;
                     }
                 }
             }
@@ -175,14 +177,15 @@ export component MainWindow inherits Window {
             text: root.item-total > 0 ? root.item-number + " de " + root.item-total : "";
         }
 
-        property <length> step: 50px;
+        property <length> step: Theme.layout == 1 ? 140px : 50px;
+        property <length> gap-left: Theme.layout == 1 ? 0px : 10px;
         property <length> sel-w: 190px;
         property <length> center-x: (self.width - sel-w) / 2;
 
         for g[i] in root.items: Spine {
             game: g;
             selected: i == root.item-index;
-            x: center-x + (i - root.item-index) * step + (i > root.item-index ? sel-w - step + 10px : 0px) - (i < root.item-index ? 10px : 0px);
+            x: center-x + (i - root.item-index) * step + (i > root.item-index ? sel-w - step + 10px : 0px) - (i < root.item-index ? gap-left : 0px);
             y: 430px - self.height;
             animate x { duration: Theme.move; easing: ease-out; }
         }
@@ -244,7 +247,7 @@ export component MainWindow inherits Window {
                 spacing: 12px; alignment: start;
                 Rectangle {
                     width: 200px; height: 56px; border-radius: Theme.radius; background: Theme.accent;
-                    Text { text: "Ⓐ  Jogar"; font-size: 18px; font-weight: 700; color: #FFFFFF; }
+                    Text { text: "Ⓐ  Jogar"; font-size: 18px; font-weight: 700; color: Theme.on-accent; }
                 }
                 Rectangle {
                     width: 220px; height: 56px; border-radius: Theme.radius; background: Theme.panel;
@@ -290,7 +293,7 @@ export component MainWindow inherits Window {
     }
 
     // Bateria no canto da biblioteca
-    if root.screen == 0 && root.battery-text != "": Text {
+    if root.screen == 0 && root.battery-text != "" && root.battery-text != "sem bateria": Text {
         x: root.width - self.width - 40px; y: 44px;
         text: "Bateria " + root.battery-text;
         font-size: Theme.small; color: Theme.text-soft;
@@ -315,7 +318,7 @@ export component MainWindow inherits Window {
                     background: i == root.menu-index ? Theme.accent : Theme.panel;
                     Text {
                         x: 18px; text: label; font-size: Theme.body;
-                        font-weight: i == root.menu-index ? 700 : 400; color: Theme.text;
+                        font-weight: i == root.menu-index ? 700 : 400; color: i == root.menu-index ? Theme.on-accent : Theme.text;
                     }
                     // Barra de nível para volume e brilho
                     if value >= 0: Rectangle {
@@ -371,27 +374,24 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding-top: 40px; spacing: 2px; alignment: start;
                 Text { text: "  CONFIGURAÇÕES"; font-size: Theme.label; font-weight: 700; color: Theme.muted; letter-spacing: 2px; }
-                for t[i] in ["Jogos", "Emuladores", "Capas", "Aparelho"]: Rectangle {
+                for t[i] in ["Jogos", "Emuladores", "Personalização", "Capas", "Aparelho"]: Rectangle {
                     height: 46px;
                     background: i == root.admin-tab ? Theme.accent : transparent;
-                    Text { x: 24px; text: t; font-size: Theme.body; font-weight: i == root.admin-tab ? 700 : 400; color: i == root.admin-tab ? #FFFFFF : Theme.text-soft; }
-                }
-                for t in ["Personalização"]: Rectangle {
-                    height: 46px;
-                    Text { x: 24px; text: t; font-size: Theme.body; color: Theme.muted.with-alpha(0.6); }
+                    Text { x: 24px; text: t; font-size: Theme.body; font-weight: i == root.admin-tab ? 700 : 400; color: i == root.admin-tab ? Theme.on-accent : Theme.text-soft; }
                 }
             }
         }
         Text {
             x: 300px; y: 40px;
-            text: root.admin-tab == 0 ? "Jogos" : root.admin-tab == 1 ? "Emuladores" : root.admin-tab == 2 ? "Capas" : "Aparelho";
+            text: root.admin-tab == 0 ? "Jogos" : root.admin-tab == 1 ? "Emuladores" : root.admin-tab == 2 ? "Personalização" : root.admin-tab == 3 ? "Capas" : "Aparelho";
             font-size: Theme.title; font-weight: 700; color: Theme.text;
         }
         Text {
             x: 300px; y: 88px;
             text: root.admin-tab == 0 ? "◀ " + root.admin-filter + " ▶   ·   " + root.admin-count + " jogos"
                 : root.admin-tab == 1 ? root.admin-count + " sistemas · salvos em emuladores.toml"
-                : root.admin-tab == 2 ? "SteamGridDB · só o nome do jogo sai da máquina"
+                : root.admin-tab == 2 ? "Tema, cores, fonte, tamanho do texto e layout · a tela muda na hora"
+                : root.admin-tab == 3 ? "SteamGridDB · só o nome do jogo sai da máquina"
                 : "Leituras do aparelho. Ajustes de hardware ficam no Armoury Crate.";
             font-size: Theme.small; color: Theme.text-soft;
         }
@@ -415,17 +415,18 @@ export component MainWindow inherits Window {
             text: root.admin-message != "" ? root.admin-message
                 : root.admin-tab == 0 ? "Ⓐ editar   Ⓨ ocultar/mostrar   ◀ ▶ filtro   LB/RB aba   Ⓑ voltar"
                 : root.admin-tab == 1 ? "Ⓐ editar   LB/RB aba   Ⓑ voltar"
-                : root.admin-tab == 2 ? "Ⓐ escolher   LB/RB aba   Ⓑ voltar"
+                : root.admin-tab == 2 || root.admin-tab == 3 ? "Ⓐ escolher   LB/RB aba   Ⓑ voltar"
                 : "Ⓐ abrir Armoury Crate   LB/RB aba   Ⓑ voltar";
             color: root.admin-message != "" ? Theme.text : Theme.muted;
         }
 
         // Formulário
         if root.form-open: Rectangle {
+            property <bool> look: root.form-title == "Personalização";
             background: Theme.base;
             Text { x: Theme.margin; y: 36px; text: root.form-title; font-size: Theme.title; font-weight: 700; color: Theme.text; }
             VerticalLayout {
-                x: Theme.margin; y: 96px; width: root.width - 2 * Theme.margin;
+                x: Theme.margin; y: 96px; width: look ? 520px : root.width - 2 * Theme.margin;
                 spacing: 8px; alignment: start;
                 for f[i] in root.form-fields: Rectangle {
                     height: f.kind == 3 ? 50px : 58px;
@@ -444,9 +445,32 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+            // Prévia da Personalização: muda junto com cada opção.
+            if look: Rectangle {
+                x: Theme.margin + 560px; y: 96px; width: root.width - 2 * Theme.margin - 560px; height: 510px;
+                border-radius: Theme.radius; clip: true;
+                background: @radial-gradient(circle, Theme.room-center 0%, Theme.room-edge 100%);
+                Text { x: 24px; y: 20px; text: "PRÉVIA"; font-size: Theme.label; font-weight: 700; color: Theme.muted; letter-spacing: 2px; }
+                Text { x: 24px; y: 44px; text: root.rows.length > 0 ? root.rows[root.row-index].name : "Steam"; font-size: Theme.heading; font-weight: 700; color: Theme.text; }
+                property <length> step: Theme.layout == 1 ? 140px : 50px;
+                for g[i] in root.items: Spine {
+                    visible: i < 6;
+                    game: g;
+                    selected: i == 1;
+                    x: 24px + (i == 0 ? 0px : i == 1 ? step : step + 200px + (i - 2) * step);
+                    y: 370px - self.height;
+                }
+                Rectangle { x: 0; y: 370px; width: parent.width; height: 10px; background: Theme.shelf; }
+                Text { x: 24px; y: 396px; text: root.items.length > 1 ? root.items[1].title : ""; font-size: Theme.heading; font-weight: 700; color: Theme.text; }
+                Rectangle {
+                    x: 24px; y: 440px; width: 150px; height: 44px; border-radius: Theme.radius; background: Theme.accent;
+                    Text { text: "Ⓐ  Jogar"; font-size: Theme.body; font-weight: 700; color: Theme.on-accent; }
+                }
+                Text { x: 190px; y: 452px; text: "Texto secundário"; font-size: Theme.small; color: Theme.muted; }
+            }
             Hint {
                 x: Theme.margin; y: root.height - 44px;
-                text: root.admin-message != "" ? root.admin-message : "▲ ▼ campo   Ⓐ editar   ◀ ▶ trocar opção   Ⓑ voltar sem salvar";
+                text: root.admin-message != "" ? root.admin-message : look ? "▲ ▼ opção   ◀ ▶ trocar (a tela muda na hora)   Ⓑ sair sem salvar" : "▲ ▼ campo   Ⓐ editar   ◀ ▶ trocar opção   Ⓑ voltar sem salvar";
                 color: root.admin-message != "" ? Theme.text : Theme.muted;
             }
         }

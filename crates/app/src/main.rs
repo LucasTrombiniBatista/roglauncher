@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use admin::{Admin, CoverInfo, Effect, FieldKind};
 use rl_core::nav::{menu, Command, Input, Nav, Screen};
-use rl_core::{Catalog, EmulatorConfig, Game, GameKey, Launch, Origin, Settings, SteamMode};
+use rl_core::theme::{Layout, Palette, ThemeSettings};
+use rl_core::{log, Catalog, EmulatorConfig, Game, GameKey, Launch, Origin, Settings, SteamMode};
+use rl_system::install;
 use rl_system::session::{Event, Session};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -41,6 +43,122 @@ fn paths() -> anyhow::Result<Paths> {
         settings: dirs.config_dir().join("ajustes.toml"),
         covers: dirs.data_dir().join("capas"),
     })
+}
+
+/// `--instalar`, `--desinstalar` e a oferta de instalar na primeira vez.
+/// Devolve true quando o programa deve encerrar aqui.
+fn setup_commands(args: &[String]) -> bool {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let value = |f: &str| {
+        args.iter()
+            .position(|a| a == f)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let title = "RogLauncher";
+
+    if let (Some(dir), Some(pid)) = (value("--remover-pasta"), value("--pid")) {
+        if let Err(e) = install::remove_dir_after(pid.parse().unwrap_or(0), Path::new(&dir)) {
+            log::error(format!("remover pasta: {e}"));
+        }
+        return true;
+    }
+
+    if has("--desinstalar") {
+        let ask = "Desinstalar o RogLauncher?\n\nSeus jogos, capas e ajustes ficam guardados.";
+        if !install::message(title, ask, true) {
+            return true;
+        }
+        match install::uninstall() {
+            Ok(()) => {
+                log::info("desinstalado");
+                remove_own_folder();
+                install::message(
+                    title,
+                    "RogLauncher desinstalado. O Windows volta a abrir como antes.\n\n\
+                     Seus dados ficam em %APPDATA%\\RogLauncher; apague a pasta se não quiser mais.",
+                    false,
+                );
+            }
+            Err(e) => {
+                install::message(title, &format!("Não deu para desinstalar: {e}"), false);
+            }
+        }
+        return true;
+    }
+
+    let installed_here = std::env::current_exe()
+        .ok()
+        .zip(install::install_dir())
+        .is_some_and(|(exe, dir)| exe.starts_with(&dir));
+    let dev = has("--janela") || has("--falsos") || has("--sem-instalar");
+    let first_time = !installed_here && !dev && !install::startup_enabled();
+    if !(has("--instalar") || first_time) {
+        return false;
+    }
+    let offer = "Instalar o RogLauncher para este usuário?\n\n\
+                 Ele vai abrir sozinho ao entrar no Windows. Não precisa de administrador.";
+    if !has("--instalar") && !install::message(title, offer, true) {
+        // Seguir sem instalar: abre normalmente.
+        return false;
+    }
+    match run_install() {
+        Ok((exe, text)) => {
+            log::info("instalado");
+            if install::message(title, &format!("{text}\n\nAbrir o launcher agora?"), true) {
+                let _ = std::process::Command::new(exe).spawn();
+            }
+        }
+        Err(e) => {
+            log::error(format!("instalar: {e}"));
+            install::message(title, &format!("Não deu para instalar: {e}"), false);
+        }
+    }
+    true
+}
+
+fn run_install() -> anyhow::Result<(PathBuf, String)> {
+    let me = std::env::current_exe()?;
+    let report = install::install(&me, env!("CARGO_PKG_VERSION"))?;
+    let mut lines = vec!["Pronto:".to_string()];
+    lines.extend(report.steps.iter().map(|s| format!("• {s}")));
+    lines.push(match steam_root() {
+        Some(_) => "• Steam encontrada".into(),
+        None => "• Steam não encontrada; os jogos aparecem quando ela for instalada".into(),
+    });
+    let p = paths()?;
+    let emus = load_or_detect_emulators(&p.emulators)?;
+    lines.push(if emus.systems.is_empty() {
+        "• EmuDeck não encontrado; dá para cadastrar emuladores em Configurações".into()
+    } else {
+        format!(
+            "• EmuDeck: {} sistemas em emuladores.toml",
+            emus.systems.len()
+        )
+    });
+    if !p.settings.exists() {
+        Settings::default().save(&p.settings)?;
+    }
+    Ok((report.exe, lines.join("\n")))
+}
+
+/// O Windows não apaga um programa aberto: uma cópia temporária apaga a pasta depois.
+fn remove_own_folder() {
+    let (Ok(me), Some(dir)) = (std::env::current_exe(), install::install_dir()) else {
+        return;
+    };
+    if !me.starts_with(&dir) {
+        return;
+    }
+    let tmp = std::env::temp_dir().join("roglauncher-desinstalar.exe");
+    if std::fs::copy(&me, &tmp).is_ok() {
+        let _ = std::process::Command::new(&tmp)
+            .arg("--remover-pasta")
+            .arg(&dir)
+            .arg("--pid")
+            .arg(std::process::id().to_string())
+            .spawn();
+    }
 }
 
 fn steam_root() -> Option<PathBuf> {
@@ -125,6 +243,37 @@ struct App {
     device: DeviceState,
     /// Armoury Crate aberto pelo launcher: volta ao foco quando ele fecha.
     armoury: Option<ArmouryWatch>,
+    settings: Settings,
+    /// Aparência em prévia na tela de Personalização, ainda não salva.
+    preview: Option<ThemeSettings>,
+    /// Aparência já aplicada na interface, para não reaplicar a cada tecla.
+    applied: RefCell<Option<ThemeSettings>>,
+}
+
+fn color(c: rl_core::theme::Rgb) -> slint::Color {
+    slint::Color::from_rgb_u8(c.0, c.1, c.2)
+}
+
+/// Passa a aparência para o `Theme` global da interface.
+fn apply_theme(ui: &MainWindow, t: &ThemeSettings) {
+    let p = Palette::derive(t);
+    let th = ui.global::<Theme>();
+    th.set_accent(color(p.accent));
+    th.set_accent_dark(color(p.accent_dark));
+    th.set_on_accent(color(p.on_accent));
+    th.set_base(color(p.base));
+    th.set_room_center(color(p.room_center));
+    th.set_room_edge(color(p.room_edge));
+    th.set_card(color(p.card));
+    th.set_panel(color(p.panel));
+    th.set_shelf(color(p.shelf));
+    th.set_text(color(p.text));
+    th.set_text_soft(color(p.text_soft));
+    th.set_muted(color(p.muted));
+    th.set_font(t.font.as_str().into());
+    th.set_scale(t.text_size.scale());
+    th.set_layout(if t.layout == Layout::Row { 1 } else { 0 });
+    th.set_animations(t.animations);
 }
 
 /// Função que grava um nível de 0 a 100.
@@ -244,6 +393,7 @@ impl App {
                     }
                 }
                 covers::Done::Error(msg) => {
+                    log::error(format!("capas: {msg}"));
                     self.cover_status = String::new();
                     if let Some(p) = &mut self.picker {
                         p.loading = false;
@@ -349,8 +499,12 @@ impl App {
         match rx.try_recv() {
             Ok(result) => {
                 self.scan = None;
-                if let Err(e) = result {
-                    self.status = format!("Falha ao procurar jogos: {e}");
+                match &result {
+                    Ok(()) => log::info("varredura concluída"),
+                    Err(e) => {
+                        log::error(format!("varredura: {e}"));
+                        self.status = format!("Falha ao procurar jogos: {e}");
+                    }
                 }
                 self.reload();
                 if let Some(w) = &self.worker {
@@ -423,6 +577,8 @@ impl App {
                 let covers = self.admin.covers;
                 self.admin = Admin {
                     covers,
+                    theme: self.settings.theme.clone(),
+                    startup: install::startup_enabled(),
                     ..Admin::default()
                 };
                 self.refresh_device(true);
@@ -543,6 +699,35 @@ impl App {
         match effect {
             Effect::None | Effect::EditText => {}
             Effect::OpenArmoury => self.open_armoury(),
+            Effect::ToggleStartup => {
+                let on = !self.admin.startup;
+                let result = std::env::current_exe()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|exe| install::set_startup(on, &exe));
+                match result {
+                    Ok(()) => {
+                        self.admin.startup = on;
+                        self.admin.message = if on {
+                            "O launcher abre sozinho ao entrar no Windows."
+                        } else {
+                            "O launcher não abre mais sozinho."
+                        }
+                        .into();
+                    }
+                    Err(e) => self.admin.message = format!("Não deu para mudar: {e}"),
+                }
+            }
+            Effect::PreviewTheme(t) => self.preview = Some(t),
+            Effect::RevertTheme => self.preview = None,
+            Effect::SaveTheme(t) => {
+                self.preview = None;
+                self.settings.theme = t.clone();
+                self.admin.theme = t;
+                match self.settings.save(&self.paths.settings) {
+                    Ok(()) => self.admin.message = "Aparência salva.".into(),
+                    Err(e) => self.admin.message = format!("Não deu para salvar: {e}"),
+                }
+            }
             Effect::Close => {
                 self.nav.screen = Screen::Library;
                 self.reload();
@@ -702,6 +887,7 @@ impl App {
                 self.nav.screen = Screen::Library;
             }
             Err(e) => {
+                log::error(format!("abrir {}: {e}", g.title));
                 self.error = e.to_string();
                 self.nav.show_error();
             }
@@ -732,6 +918,11 @@ impl App {
     }
 
     fn push(&self, ui: &MainWindow) {
+        let want = self.preview.as_ref().unwrap_or(&self.settings.theme);
+        if self.applied.borrow().as_ref() != Some(want) {
+            apply_theme(ui, want);
+            *self.applied.borrow_mut() = Some(want.clone());
+        }
         let rows: Vec<RowItem> = self
             .rows
             .iter()
@@ -912,6 +1103,13 @@ fn main() -> anyhow::Result<()> {
     let windowed = args.iter().any(|a| a == "--janela");
 
     let p = paths()?;
+    if let Some(dir) = p.db.parent() {
+        log::init(&dir.join("logs"));
+    }
+    log::info(format!("início, versão {}", env!("CARGO_PKG_VERSION")));
+    if setup_commands(&args) {
+        return Ok(());
+    }
     let settings = Settings::load(&p.settings)?;
     if !p.settings.exists() {
         settings.save(&p.settings)?;
@@ -928,6 +1126,9 @@ fn main() -> anyhow::Result<()> {
         catalog,
         emus,
         steam: settings.steam,
+        settings: settings.clone(),
+        preview: None,
+        applied: RefCell::new(None),
         all_games: games.clone(),
         games,
         rows: Vec::new(),
