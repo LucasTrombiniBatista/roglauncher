@@ -243,6 +243,7 @@ struct App {
     device: DeviceState,
     /// Armoury Crate aberto pelo launcher: volta ao foco quando ele fecha.
     armoury: Option<ArmouryWatch>,
+    levels_tick: std::time::Instant,
     settings: Settings,
     /// Aparência em prévia na tela de Personalização, ainda não salva.
     preview: Option<ThemeSettings>,
@@ -604,10 +605,11 @@ impl App {
     /// Volume e brilho pelas setas do menu rápido.
     fn adjust(&mut self, item: usize, delta: i32) {
         use rl_system::device;
+        // Lê o valor atual: os botões do Ally podem ter mudado por fora.
         let (current, set): (Option<u8>, Setter) = if item == menu::VOLUME {
-            (self.device.volume, device::set_volume)
+            (device::volume(), device::set_volume)
         } else {
-            (self.device.brightness, device::set_brightness)
+            (device::brightness(), device::set_brightness)
         };
         let Some(cur) = current else {
             self.status = if item == menu::VOLUME {
@@ -624,6 +626,27 @@ impl App {
             Ok(()) => self.device.brightness = Some(next),
             Err(e) => self.status = format!("Não deu para ajustar: {e}"),
         }
+    }
+
+    /// Com o menu rápido ou a aba Aparelho aberta, acompanha volume e brilho
+    /// mudados pelos botões do Ally. Devolve true quando algo mudou.
+    fn poll_levels(&mut self) -> bool {
+        let device_tab = self.nav.screen == Screen::Admin && self.admin.tab == admin::Tab::Device;
+        if self.nav.screen != Screen::QuickMenu && !device_tab {
+            return false;
+        }
+        let before = (self.device.volume, self.device.brightness);
+        self.device.volume = rl_system::device::volume();
+        // Brilho pelo WMI é mais lento: no máximo uma vez por segundo.
+        if self.levels_tick.elapsed() >= Duration::from_secs(1) {
+            self.device.brightness = rl_system::device::brightness();
+            self.levels_tick = std::time::Instant::now();
+        }
+        if (self.device.volume, self.device.brightness) == before {
+            return false;
+        }
+        self.refresh_device(false);
+        true
     }
 
     /// Lê bateria e, se pedido, o resto (volume, brilho, tela, disco).
@@ -1145,6 +1168,7 @@ fn main() -> anyhow::Result<()> {
         picker: None,
         device: DeviceState::default(),
         armoury: None,
+        levels_tick: std::time::Instant::now(),
     };
     app.start_worker();
     app.refresh_device(false);
@@ -1253,6 +1277,9 @@ fn main() -> anyhow::Result<()> {
                 let scanned = a.poll_scan() | a.poll_covers();
                 let ended = a.poll_session();
                 let armoury_closed = a.poll_armoury();
+                if a.poll_levels() {
+                    a.push(&ui);
+                }
                 // Bateria a cada 30 s, só com o launcher na frente.
                 if a.playing.is_none() && battery_tick.elapsed() > Duration::from_secs(30) {
                     a.refresh_device(false);
