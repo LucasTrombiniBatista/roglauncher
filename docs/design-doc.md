@@ -9,7 +9,7 @@ Um launcher em Rust que roda sobre o Windows 11, junta Steam e emuladores numa t
 | Objetivo | Uso pessoal e portfólio |
 | Sistema | Windows 11 mantido; o app é uma camada por cima |
 | Linguagem e interface | Rust com Slint |
-| Abrir no boot | Configurado sozinho pelo instalador: modo tela cheia do Xbox com AnyFSE; plano B: iniciar no login |
+| Abrir no boot | Configurado sozinho pelo instalador: início no login, sem administrador |
 | Dedicação | Mais de 10 h por semana |
 
 ## Problema e sucesso
@@ -90,11 +90,12 @@ Campos de texto abrem o teclado virtual do Windows. A tabela `game` ganha os cam
 
 ## Personalização
 
-O usuário escolhe tema pronto, cor principal, cor de fundo, fonte (Inter, Space Grotesk ou pixel), tamanho do texto, layout da biblioteca (estante, fileira ou grade) e animações completas ou reduzidas. Uma prévia mostra o resultado antes de salvar.
+O usuário escolhe tema pronto (Carmim, Estante, Neon, Oceano, Menta), cor principal (12 opções), cor de fundo (8 opções escuras), fonte, tamanho do texto, layout da biblioteca (estante ou fileira) e animações completas ou reduzidas. A tela muda na hora e uma prévia mostra a estante; Ⓑ sai sem salvar e desfaz a prévia.
 
-- O contraste do texto é corrigido sozinho quando a cor escolhida fica ilegível.
-- Temas salvos ficam no SQLite; o padrão é Carmim (`#D11536` sobre `#2A0710`).
-- Layouts diferentes reutilizam a mesma lógica de foco; só a tela muda.
+- As fontes são as que já vêm no Windows 11 (Segoe UI, Bahnschrift, Consolas), para não incluir arquivos de fonte no programa. Inter, Space Grotesk e pixel ficam para depois do MVP.
+- O contraste é corrigido sozinho: fundo claro demais escurece, o texto sobre a cor principal vira escuro quando ela é clara, e o texto apagado clareia até 4,5:1. Um teste confere todas as 96 combinações.
+- A aparência fica em `ajustes.toml`, seção `[theme]`; o padrão é Carmim (`#D11536` sobre `#2A0710`).
+- Os layouts usam a mesma lógica de foco; só a tela muda. A grade fica para depois do MVP.
 
 ## Aparelho e Armoury Crate
 
@@ -104,14 +105,18 @@ A aba Aparelho mostra só leituras (bateria, tela, espaço livre) e um botão qu
 
 ## Instalação automática
 
-O instalador deixa tudo pronto, sem perguntas, e cada escolha pode ser mudada depois em Configurações.
+O próprio `roglauncher.exe` é o instalador, por usuário e sem administrador. Ao abrir o programa baixado pela primeira vez, ele pergunta uma vez se deve instalar; `roglauncher.exe --instalar` instala sem perguntar.
 
-1. Copia os arquivos e cria atalho no Menu Iniciar e desinstalador.
+1. Copia o programa para `%LOCALAPPDATA%\Programs\RogLauncher`, cria o atalho no menu Iniciar e a entrada em Configurações → Aplicativos, com desinstalar.
 2. Acha a Steam e as pastas do EmuDeck e cria `emuladores.toml` com os emuladores encontrados.
-3. Configura o launcher para abrir ao ligar o Ally: modo tela cheia do Xbox quando o Windows oferece; senão, início no login.
-4. Abre o launcher em tela cheia ao terminar.
+3. Configura o launcher para abrir ao entrar no Windows (chave Run do usuário). Dá para desligar em Configurações → Aparelho.
+4. Mostra o que encontrou e oferece abrir o launcher.
 
-Desinstalar desfaz tudo e devolve o app inicial original.
+Decisão da etapa 5: o boot usa o plano B, início no login. O AnyFSE pede administrador, o que fere a regra de rodar sem privilégio, então fica fora do instalador; quem quiser o modo tela cheia do Xbox pode configurá-lo à parte.
+
+Desinstalar tira o atalho, o início automático, a entrada em Aplicativos e a pasta do programa; como o instalador não troca o app inicial, o Windows volta a abrir como antes. Jogos, capas e ajustes ficam em `%APPDATA%\RogLauncher`, caso o usuário reinstale.
+
+O log fica em `%APPDATA%\RogLauncher\data\logs`, com no máximo 512 KB mais uma cópia anterior. A pasta do usuário vira `%USERPROFILE%` e sequências com cara de chave viram `[oculto]`.
 
 ## Atalho durante o jogo
 

@@ -70,12 +70,12 @@ São 14 semanas a cerca de 10 horas cada, de 04/01 a 11/04/2027 (data de início
 
 ## Etapa 5: acabamento
 
-- [ ] Instalador e desinstalação que restaura o app inicial
-- [ ] Logs sem dados sensíveis
-- [ ] README, licença e vídeo curto
+- [x] Instalador e desinstalação que restaura o app inicial
+- [x] Logs sem dados sensíveis
+- [ ] README, licença e vídeo curto (README e licença prontos; o vídeo depende do Ally)
 - [ ] Usar no dia a dia desde o primeiro dia da etapa
-- [ ] Personalização: tema, cores, fonte, tamanho do texto, layout da biblioteca, com prévia
-- [ ] Instalador automático: acha Steam e EmuDeck, cria `emuladores.toml`, configura abrir ao ligar o Ally
+- [x] Personalização: tema, cores, fonte, tamanho do texto, layout da biblioteca, com prévia
+- [x] Instalador automático: acha Steam e EmuDeck, cria `emuladores.toml`, configura abrir ao ligar o Ally
 
 **Pronto quando:** duas semanas de uso sem precisar do desktop para jogar.
 
