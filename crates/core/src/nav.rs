@@ -27,15 +27,28 @@ pub enum Screen {
     Detail,
     QuickMenu,
     Error,
+    /// Configurações: a tela tem lógica própria, fora daqui.
+    Admin,
 }
 
 /// O que a tela pede para o resto do app fazer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     None,
-    Launch { row: usize, item: usize },
-    ToggleFavorite { row: usize, item: usize },
+    Launch {
+        row: usize,
+        item: usize,
+    },
+    ToggleFavorite {
+        row: usize,
+        item: usize,
+    },
+    /// Item escolhido no menu rápido.
+    MenuItem(usize),
 }
+
+/// Itens do menu rápido: Configurações, Armoury Crate.
+pub const MENU_ITEMS: usize = 2;
 
 #[derive(Debug, Clone)]
 pub struct Nav {
@@ -45,6 +58,7 @@ pub struct Nav {
     /// Posição lembrada em cada fileira.
     cols: Vec<usize>,
     pub screen: Screen,
+    pub menu_focus: usize,
 }
 
 pub const PAGE: usize = 5;
@@ -57,6 +71,7 @@ impl Nav {
             row: 0,
             cols,
             screen: Screen::Library,
+            menu_focus: 0,
         };
         n.row = n.next_non_empty(0, 1).unwrap_or(0);
         n
@@ -102,12 +117,29 @@ impl Nav {
                 }
                 _ => Command::None,
             },
-            Screen::QuickMenu | Screen::Error => {
+            Screen::QuickMenu => match i {
+                Input::Up => {
+                    self.menu_focus = self.menu_focus.saturating_sub(1);
+                    Command::None
+                }
+                Input::Down => {
+                    self.menu_focus = (self.menu_focus + 1).min(MENU_ITEMS - 1);
+                    Command::None
+                }
+                Input::Accept => Command::MenuItem(self.menu_focus),
+                Input::Back | Input::Menu => {
+                    self.screen = Screen::Library;
+                    Command::None
+                }
+                _ => Command::None,
+            },
+            Screen::Error => {
                 if matches!(i, Input::Back | Input::Menu | Input::Accept) {
                     self.screen = Screen::Library;
                 }
                 Command::None
             }
+            Screen::Admin => Command::None,
         }
     }
 
@@ -115,6 +147,7 @@ impl Nav {
         if self.is_empty() {
             if i == Input::Menu {
                 self.screen = Screen::QuickMenu;
+                self.menu_focus = 0;
             }
             return Command::None;
         }
@@ -142,7 +175,10 @@ impl Nav {
             Input::Accept => return self.launch(),
             Input::Favorite => return self.favorite(),
             Input::Back => {}
-            Input::Menu => self.screen = Screen::QuickMenu,
+            Input::Menu => {
+                self.screen = Screen::QuickMenu;
+                self.menu_focus = 0;
+            }
         }
         Command::None
     }
@@ -282,6 +318,10 @@ mod tests {
         assert_eq!(n.input(Input::Accept), Command::None);
         n.input(Input::Menu);
         assert_eq!(n.screen, Screen::QuickMenu);
+        assert_eq!(n.input(Input::Accept), Command::MenuItem(0));
+        n.input(Input::Down);
+        n.input(Input::Down);
+        assert_eq!(n.input(Input::Accept), Command::MenuItem(MENU_ITEMS - 1));
         n.input(Input::Back);
         assert_eq!(n.screen, Screen::Library);
     }

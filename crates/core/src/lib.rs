@@ -1,5 +1,6 @@
 //! Modelo, catálogo (SQLite) e configuração de emuladores.
 
+pub mod args;
 pub mod catalog;
 pub mod emulators;
 pub mod model;

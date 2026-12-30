@@ -4,7 +4,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::model::{Game, GameKey, Launch, Origin};
 
-const SCHEMA: &str = r#"
+/// Migrações em ordem. `PRAGMA user_version` guarda quantas já rodaram.
+/// Nunca altere uma migração publicada: acrescente outra no fim.
+const MIGRATIONS: &[&str] = &[
+    // 1: jogos e sessões
+    r#"
 CREATE TABLE IF NOT EXISTS game (
     key        TEXT PRIMARY KEY,
     origin     TEXT NOT NULL,
@@ -24,7 +28,19 @@ CREATE TABLE IF NOT EXISTS play (
     seconds    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS play_key ON play(key);
-"#;
+"#,
+    // 2: capas (preenchida na etapa 3)
+    r#"
+CREATE TABLE art (
+    key        TEXT NOT NULL REFERENCES game(key) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (key, kind)
+);
+"#,
+];
 
 /// Catálogo local de jogos.
 pub struct Catalog {
@@ -44,9 +60,27 @@ impl Catalog {
     }
 
     fn init(db: Connection) -> anyhow::Result<Self> {
-        db.execute_batch("PRAGMA foreign_keys = ON;")?;
-        db.execute_batch(SCHEMA)?;
-        Ok(Self { db })
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000;",
+        )?;
+        let mut c = Self { db };
+        c.migrate()?;
+        Ok(c)
+    }
+
+    fn migrate(&mut self) -> anyhow::Result<()> {
+        let done: usize = self.db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(done) {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    pub fn schema_version(&self) -> anyhow::Result<usize> {
+        Ok(self.db.query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
 
     /// Junta o resultado de uma varredura de uma origem.
@@ -226,6 +260,26 @@ mod tests {
 
     fn steam(id: u32, title: &str) -> Game {
         Game::new(Origin::Steam, "steam", title, Launch::Steam { app_id: id })
+    }
+
+    #[test]
+    fn migrations_run_once_and_upgrade_old_files() {
+        let dir = std::env::temp_dir().join(format!("rl-mig-{}", std::process::id()));
+        let path = dir.join("c.db");
+        let _ = std::fs::remove_dir_all(&dir);
+        {
+            // Banco da versão anterior: só a migração 1, sem user_version.
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(MIGRATIONS[0]).unwrap();
+        }
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(c.schema_version().unwrap(), MIGRATIONS.len());
+        drop(c);
+        let c = Catalog::open(&path).unwrap();
+        assert_eq!(c.schema_version().unwrap(), MIGRATIONS.len());
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

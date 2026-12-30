@@ -1,10 +1,14 @@
 import { Theme } from "theme.slint";
+import { LineEdit } from "std-widgets.slint";
 export { Theme }
 
 export struct RowItem { name: string, count: int }
 export struct GameItem { title: string, system: string, tint: color, favorite: bool }
+export struct AdminRow { title: string, detail: string, warn: bool }
+// kind: 0 texto, 1 escolha, 2 arquivo, 3 botão
+export struct FormField { label: string, value: string, kind: int }
 
-// Telas: 0 biblioteca, 1 detalhe, 2 menu rápido, 3 erro.
+// Telas: 0 biblioteca, 1 detalhe, 2 menu rápido, 3 erro, 4 configurações.
 
 component Hint inherits Text {
     font-size: Theme.small;
@@ -59,8 +63,26 @@ export component MainWindow inherits Window {
     in property <string> error-text;
     in property <string> launching;      // jogo sendo aberto; vazio = nada
     in property <bool> empty;
+    in property <int> menu-index;
+
+    in property <int> admin-tab;
+    in property <string> admin-filter;
+    in property <[AdminRow]> admin-rows;
+    in property <int> admin-focus;
+    in property <int> admin-count;
+    in property <string> admin-message;
+    in property <bool> form-open;
+    in property <string> form-title;
+    in property <[FormField]> form-fields;
+    in property <int> form-focus;
+    in property <bool> editing;
+    in-out property <string> edit-text;
 
     callback key(string);
+    callback commit-edit(string);
+    callback cancel-edit();
+
+    public function refocus() { keys.focus(); }
 
     forward-focus: keys;
     keys := FocusScope {
@@ -203,7 +225,7 @@ export component MainWindow inherits Window {
         Hint { x: Theme.margin; y: root.height - 44px; text: "Ⓐ Jogar   Ⓨ Favorito   Ⓑ Voltar"; }
     }
 
-    // Menu rápido (os ajustes de verdade entram na etapa 4)
+    // Menu rápido (volume, brilho e energia entram na etapa 4)
     if root.screen == 2: Rectangle {
         background: #000000aa;
         Rectangle {
@@ -211,14 +233,129 @@ export component MainWindow inherits Window {
             background: Theme.card;
             VerticalLayout {
                 padding: 32px; spacing: 10px; alignment: start;
-                Text { text: "Ajustes rápidos"; font-size: Theme.heading; font-weight: 700; color: Theme.text; }
-                for label in ["Volume", "Brilho", "Bateria", "Armoury Crate  (tecla C)", "Suspender", "Desligar"]: Rectangle {
-                    height: 54px; border-radius: Theme.radius; background: Theme.panel;
-                    Text { x: 18px; text: label; font-size: Theme.body; color: Theme.text; }
+                Text { text: "Menu"; font-size: Theme.heading; font-weight: 700; color: Theme.text; }
+                for label[i] in ["Configurações", "Armoury Crate"]: Rectangle {
+                    height: 54px; border-radius: Theme.radius;
+                    background: i == root.menu-index ? Theme.accent : Theme.panel;
+                    Text { x: 18px; text: label; font-size: Theme.body; font-weight: i == root.menu-index ? 700 : 400; color: Theme.text; }
+                }
+                Rectangle { height: 12px; }
+                Text { text: "Volume, brilho e energia chegam na etapa 4."; font-size: Theme.small; color: Theme.muted; wrap: word-wrap; }
+            }
+        }
+        Hint { x: Theme.margin; y: root.height - 44px; text: "▲ ▼ escolher   Ⓐ abrir   Ⓑ voltar"; }
+    }
+
+    // Configurações: jogos e emuladores
+    if root.screen == 4: Rectangle {
+        background: Theme.base;
+        Rectangle {
+            x: 0; y: 0; width: 250px; height: root.height; background: Theme.room-edge;
+            VerticalLayout {
+                padding-top: 40px; spacing: 2px; alignment: start;
+                Text { text: "  CONFIGURAÇÕES"; font-size: Theme.label; font-weight: 700; color: Theme.muted; letter-spacing: 2px; }
+                for t[i] in ["Jogos", "Emuladores"]: Rectangle {
+                    height: 46px;
+                    background: i == root.admin-tab ? Theme.accent : transparent;
+                    Text { x: 24px; text: t; font-size: Theme.body; font-weight: i == root.admin-tab ? 700 : 400; color: i == root.admin-tab ? #FFFFFF : Theme.text-soft; }
+                }
+                for t in ["Personalização", "Capas", "Aparelho"]: Rectangle {
+                    height: 46px;
+                    Text { x: 24px; text: t; font-size: Theme.body; color: Theme.muted.with-alpha(0.6); }
                 }
             }
         }
-        Hint { x: Theme.margin; y: root.height - 44px; text: "Ⓑ Voltar"; }
+        Text {
+            x: 300px; y: 40px;
+            text: root.admin-tab == 0 ? "Jogos" : "Emuladores";
+            font-size: Theme.title; font-weight: 700; color: Theme.text;
+        }
+        Text {
+            x: 300px; y: 88px;
+            text: root.admin-tab == 0 ? "◀ " + root.admin-filter + " ▶   ·   " + root.admin-count + " jogos" : root.admin-count + " sistemas · salvos em emuladores.toml";
+            font-size: Theme.small; color: Theme.text-soft;
+        }
+        VerticalLayout {
+            x: 300px; y: 124px; width: root.width - 360px;
+            spacing: 8px; alignment: start;
+            for r[i] in root.admin-rows: Rectangle {
+                height: 60px; border-radius: Theme.radius;
+                background: Theme.card;
+                border-width: i == root.admin-focus ? 2px : 0px;
+                border-color: Theme.accent;
+                HorizontalLayout {
+                    padding-left: 18px; padding-right: 18px; spacing: 16px;
+                    Text { text: r.title; vertical-alignment: center; font-size: Theme.body; font-weight: i == root.admin-focus ? 700 : 400; color: Theme.text; overflow: elide; }
+                    Text { text: r.detail; vertical-alignment: center; horizontal-alignment: right; font-size: Theme.small; color: r.warn ? #FF6B7F : Theme.muted; overflow: elide; }
+                }
+            }
+        }
+        Hint {
+            x: 300px; y: root.height - 44px;
+            text: root.admin-message != "" ? root.admin-message
+                : root.admin-tab == 0 ? "Ⓐ editar   Ⓨ ocultar/mostrar   ◀ ▶ filtro   LB/RB aba   Ⓑ voltar"
+                : "Ⓐ editar   LB/RB aba   Ⓑ voltar";
+            color: root.admin-message != "" ? Theme.text : Theme.muted;
+        }
+
+        // Formulário
+        if root.form-open: Rectangle {
+            background: Theme.base;
+            Text { x: Theme.margin; y: 36px; text: root.form-title; font-size: Theme.title; font-weight: 700; color: Theme.text; }
+            VerticalLayout {
+                x: Theme.margin; y: 96px; width: root.width - 2 * Theme.margin;
+                spacing: 8px; alignment: start;
+                for f[i] in root.form-fields: Rectangle {
+                    height: f.kind == 3 ? 50px : 58px;
+                    border-radius: Theme.radius;
+                    background: f.kind == 3 ? (i == root.form-focus ? Theme.accent : Theme.panel) : Theme.card;
+                    border-width: i == root.form-focus && f.kind != 3 ? 2px : 0px;
+                    border-color: Theme.accent;
+                    if f.kind == 3: Text { text: f.label; font-size: Theme.body; font-weight: 700; color: Theme.text; }
+                    if f.kind != 3: VerticalLayout {
+                        padding-left: 18px; padding-right: 18px; padding-top: 8px; padding-bottom: 8px; spacing: 2px;
+                        Text { text: f.label; font-size: Theme.label; font-weight: 700; color: Theme.muted; letter-spacing: 1px; }
+                        Text {
+                            text: f.value != "" ? f.value : (f.kind == 2 ? "Ⓐ escolher…" : "—");
+                            font-size: Theme.body; color: f.value != "" ? Theme.text : Theme.muted; overflow: elide;
+                        }
+                    }
+                }
+            }
+            Hint {
+                x: Theme.margin; y: root.height - 44px;
+                text: root.admin-message != "" ? root.admin-message : "▲ ▼ campo   Ⓐ editar   ◀ ▶ trocar opção   Ⓑ voltar sem salvar";
+                color: root.admin-message != "" ? Theme.text : Theme.muted;
+            }
+        }
+
+        // Caixa de texto: teclado físico ou o teclado virtual do Windows
+        if root.editing: Rectangle {
+            background: #000000cc;
+            Rectangle {
+                x: Theme.margin; y: 140px; width: root.width - 2 * Theme.margin; height: 150px;
+                border-radius: Theme.radius; background: Theme.card; border-width: 2px; border-color: Theme.accent;
+                VerticalLayout {
+                    padding: 24px; spacing: 14px;
+                    Text { text: root.form-fields[root.form-focus].label; font-size: Theme.small; font-weight: 700; color: Theme.muted; }
+                    FocusScope {
+                        height: 44px;
+                        key-pressed(e) => {
+                            if (e.text == Key.Escape) { root.cancel-edit(); keys.focus(); return accept; }
+                            reject
+                        }
+                        edit := LineEdit {
+                            width: parent.width; height: parent.height;
+                            text <=> root.edit-text;
+                            font-size: 18px;
+                            init => { self.focus(); self.select-all(); }
+                            accepted(t) => { root.commit-edit(t); keys.focus(); }
+                        }
+                    }
+                }
+            }
+            Hint { x: Theme.margin; y: 310px; text: "Enter ou Ⓐ confirma   Esc ou Ⓑ cancela"; }
+        }
     }
 
     // Erro

@@ -9,6 +9,7 @@ rl-core = { path = "../core" }
 rl-sources = { path = "../sources" }
 rl-system = { path = "../system" }
 anyhow.workspace = true
+rfd = "0.15"
 directories.workspace = true
 slint = "1"
 gilrs = { version = "0.11", default-features = false, features = ["xinput"] }

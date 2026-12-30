@@ -96,11 +96,23 @@ const ALLOWED: &[&str] = &[
     "asusac://",
 ];
 
-fn open_uri(target: &str) -> anyhow::Result<()> {
-    if !ALLOWED
+pub fn is_allowed_uri(target: &str) -> bool {
+    ALLOWED
         .iter()
         .any(|p| target.to_ascii_lowercase().starts_with(p))
+}
+
+/// Abre o teclado virtual do Windows para os campos de texto.
+pub fn open_touch_keyboard() {
+    #[cfg(windows)]
     {
+        let tabtip = r"C:\Program Files\Common Files\microsoft shared\ink\TabTip.exe";
+        let _ = Command::new(tabtip).spawn();
+    }
+}
+
+fn open_uri(target: &str) -> anyhow::Result<()> {
+    if !is_allowed_uri(target) {
         anyhow::bail!("Link não permitido: {target}");
     }
     #[cfg(windows)]
