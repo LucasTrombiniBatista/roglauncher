@@ -1,0 +1,97 @@
+// Estante, tema Carmim. Primeira versão: uma fileira por sistema.
+
+export struct GameItem {
+    title: string,
+    system: string,
+}
+
+export global Theme {
+    in-out property <color> accent: #D11536;
+    in-out property <color> base: #0A0406;
+    in-out property <color> card: #160A0E;
+    in-out property <color> text: #F5EAEC;
+    in-out property <color> muted: #9A7C84;
+}
+
+export component MainWindow inherits Window {
+    title: "RogLauncher";
+    background: @radial-gradient(circle, #2A0710 0%, #050203 100%);
+    preferred-width: 1280px;
+    preferred-height: 720px;
+
+    in property <[GameItem]> games;
+    in property <string> status;
+    in-out property <int> selected: 0;
+    callback launch(int);
+    callback open-armoury();
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.RightArrow) { root.selected = Math.min(root.selected + 1, root.games.length - 1); return accept; }
+            if (e.text == Key.LeftArrow) { root.selected = Math.max(root.selected - 1, 0); return accept; }
+            if (e.text == Key.Return || e.text == " ") { root.launch(root.selected); return accept; }
+            if (e.text == "a") { root.open-armoury(); return accept; }
+            reject
+        }
+    }
+
+    Text {
+        x: 60px; y: 40px;
+        text: "Biblioteca";
+        font-size: 32px; font-weight: 700;
+        color: Theme.text;
+    }
+
+    shelf := Flickable {
+        x: 0px; y: 140px; width: root.width; height: 360px;
+        content-x: Math.min(0px, root.width / 2 - 100px - root.selected * 80px);
+        animate content-x { duration: 160ms; easing: ease-out; }
+
+        for g[i] in root.games: Rectangle {
+            property <bool> sel: i == root.selected;
+            x: i * 80px + (i > root.selected ? 140px : 0px);
+            y: sel ? 0px : 40px;
+            width: sel ? 200px : 70px;
+            height: sel ? 300px : 260px;
+            background: sel ? @linear-gradient(180deg, Theme.accent 0%, #4A0512 100%) : Theme.card;
+            border-width: sel ? 2px : 0px;
+            border-color: Theme.text;
+            border-radius: 3px;
+            animate x, y, width, height { duration: 160ms; easing: ease-out; }
+            Text {
+                text: g.title;
+                color: Theme.text;
+                font-size: sel ? 18px : 13px;
+                wrap: word-wrap;
+                width: parent.width - 16px;
+                horizontal-alignment: center;
+                transform-rotation: sel ? 0deg : -90deg;
+            }
+        }
+    }
+
+    Rectangle { x: 0px; y: 500px; width: root.width; height: 10px; background: #2E1018; }
+
+    if root.games.length > 0: Text {
+        x: 60px; y: 540px;
+        text: root.games[root.selected].title;
+        font-size: 26px; font-weight: 700; color: Theme.text;
+    }
+    if root.games.length > 0: Text {
+        x: 60px; y: 578px;
+        text: root.games[root.selected].system;
+        font-size: 16px; color: Theme.muted;
+    }
+    if root.games.length == 0: Text {
+        x: 60px; y: 540px;
+        text: "Nenhum jogo encontrado. Cadastre emuladores em emuladores.toml ou instale jogos na Steam.";
+        font-size: 18px; color: Theme.muted;
+    }
+
+    Text {
+        x: 60px; y: root.height - 44px;
+        text: "◀ ▶ escolher   Ⓐ Jogar   " + root.status;
+        font-size: 14px; color: Theme.muted;
+    }
+}

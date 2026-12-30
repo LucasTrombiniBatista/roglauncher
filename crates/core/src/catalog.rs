@@ -1,0 +1,277 @@
+use std::path::{Path, PathBuf};
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::model::{Game, GameKey, Launch, Origin};
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS game (
+    key        TEXT PRIMARY KEY,
+    origin     TEXT NOT NULL,
+    system     TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    launch     TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    args       TEXT NOT NULL DEFAULT '',
+    favorite   INTEGER NOT NULL DEFAULT 0,
+    available  INTEGER NOT NULL DEFAULT 1,
+    manual     INTEGER NOT NULL DEFAULT 0,
+    hidden     INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS play (
+    key        TEXT NOT NULL REFERENCES game(key) ON DELETE CASCADE,
+    started_at INTEGER NOT NULL,
+    seconds    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS play_key ON play(key);
+"#;
+
+/// Catálogo local de jogos.
+pub struct Catalog {
+    db: Connection,
+}
+
+impl Catalog {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        Self::init(Connection::open(path)?)
+    }
+
+    pub fn in_memory() -> anyhow::Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(db: Connection) -> anyhow::Result<Self> {
+        db.execute_batch("PRAGMA foreign_keys = ON;")?;
+        db.execute_batch(SCHEMA)?;
+        Ok(Self { db })
+    }
+
+    /// Junta o resultado de uma varredura de uma origem.
+    /// Jogos que sumiram ficam indisponíveis; jogos manuais nunca são tocados.
+    pub fn merge_scan(&mut self, origin: Origin, found: &[Game]) -> anyhow::Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE game SET available = 0 WHERE origin = ?1 AND manual = 0",
+            params![origin.as_str()],
+        )?;
+        for g in found {
+            let (kind, target, args) = encode_launch(&g.launch);
+            tx.execute(
+                "INSERT INTO game (key, origin, system, title, launch, target, args, available)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+                 ON CONFLICT(key) DO UPDATE SET
+                    system = excluded.system, title = excluded.title,
+                    launch = excluded.launch, target = excluded.target,
+                    args = excluded.args, available = 1
+                 WHERE game.manual = 0",
+                params![
+                    g.key.0,
+                    origin.as_str(),
+                    g.system,
+                    g.title,
+                    kind,
+                    target,
+                    args
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cadastra ou edita um jogo à mão.
+    pub fn upsert_manual(&self, g: &Game) -> anyhow::Result<()> {
+        let (kind, target, args) = encode_launch(&g.launch);
+        self.db.execute(
+            "INSERT INTO game (key, origin, system, title, launch, target, args, favorite, available, manual, hidden)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 1, ?9)
+             ON CONFLICT(key) DO UPDATE SET
+                system = excluded.system, title = excluded.title, launch = excluded.launch,
+                target = excluded.target, args = excluded.args, favorite = excluded.favorite,
+                manual = 1, hidden = excluded.hidden",
+            params![g.key.0, g.origin.as_str(), g.system, g.title, kind, target, args, g.favorite, g.hidden],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_hidden(&self, key: &GameKey, hidden: bool) -> anyhow::Result<()> {
+        self.db.execute(
+            "UPDATE game SET hidden = ?2 WHERE key = ?1",
+            params![key.0, hidden],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_favorite(&self, key: &GameKey, favorite: bool) -> anyhow::Result<()> {
+        self.db.execute(
+            "UPDATE game SET favorite = ?2 WHERE key = ?1",
+            params![key.0, favorite],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_manual(&self, key: &GameKey) -> anyhow::Result<()> {
+        self.db.execute(
+            "DELETE FROM game WHERE key = ?1 AND manual = 1",
+            params![key.0],
+        )?;
+        Ok(())
+    }
+
+    pub fn get(&self, key: &GameKey) -> anyhow::Result<Option<Game>> {
+        Ok(self
+            .db
+            .query_row(
+                &format!("{SELECT} WHERE key = ?1"),
+                params![key.0],
+                row_to_game,
+            )
+            .optional()?)
+    }
+
+    /// Jogos para a estante: disponíveis e não ocultos, por sistema e título.
+    pub fn shelf(&self) -> anyhow::Result<Vec<Game>> {
+        self.query(&format!(
+            "{SELECT} WHERE available = 1 AND hidden = 0 ORDER BY system, title COLLATE NOCASE"
+        ))
+    }
+
+    /// Todos os jogos, para a aba de cadastro.
+    pub fn all(&self) -> anyhow::Result<Vec<Game>> {
+        self.query(&format!("{SELECT} ORDER BY title COLLATE NOCASE"))
+    }
+
+    pub fn record_play(&self, key: &GameKey, started_at: i64, seconds: i64) -> anyhow::Result<()> {
+        self.db.execute(
+            "INSERT INTO play (key, started_at, seconds) VALUES (?1, ?2, ?3)",
+            params![key.0, started_at, seconds],
+        )?;
+        Ok(())
+    }
+
+    /// Últimos jogos abertos, sem repetir.
+    pub fn recent(&self, limit: usize) -> anyhow::Result<Vec<Game>> {
+        let sql = format!(
+            "{SELECT} JOIN (SELECT key AS k, MAX(started_at) AS last FROM play GROUP BY key) p
+             ON p.k = game.key WHERE available = 1 AND hidden = 0 ORDER BY p.last DESC LIMIT {limit}"
+        );
+        self.query(&sql)
+    }
+
+    fn query(&self, sql: &str) -> anyhow::Result<Vec<Game>> {
+        let mut stmt = self.db.prepare(sql)?;
+        let rows = stmt.query_map([], row_to_game)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+}
+
+const SELECT: &str = "SELECT game.key, origin, system, title, launch, target, args, favorite, available, hidden FROM game";
+
+fn encode_launch(l: &Launch) -> (&'static str, String, String) {
+    match l {
+        Launch::Steam { app_id } => ("steam", app_id.to_string(), String::new()),
+        Launch::Rom { path } => ("rom", path.to_string_lossy().into_owned(), String::new()),
+        Launch::Exe { path, args } => {
+            ("exe", path.to_string_lossy().into_owned(), serde_args(args))
+        }
+        Launch::Link { url } => ("link", url.clone(), String::new()),
+    }
+}
+
+/// Argumentos guardados um por linha: sem parsing de shell.
+fn serde_args(args: &[String]) -> String {
+    args.join("\n")
+}
+
+fn row_to_game(r: &rusqlite::Row) -> rusqlite::Result<Game> {
+    let kind: String = r.get(4)?;
+    let target: String = r.get(5)?;
+    let args: String = r.get(6)?;
+    let launch = match kind.as_str() {
+        "steam" => Launch::Steam {
+            app_id: target.parse().unwrap_or(0),
+        },
+        "rom" => Launch::Rom {
+            path: PathBuf::from(target),
+        },
+        "exe" => Launch::Exe {
+            path: PathBuf::from(target),
+            args: args
+                .lines()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        },
+        _ => Launch::Link { url: target },
+    };
+    let origin: String = r.get(1)?;
+    Ok(Game {
+        key: GameKey(r.get(0)?),
+        origin: Origin::parse(&origin).unwrap_or(Origin::Manual),
+        system: r.get(2)?,
+        title: r.get(3)?,
+        launch,
+        favorite: r.get(7)?,
+        available: r.get(8)?,
+        hidden: r.get(9)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steam(id: u32, title: &str) -> Game {
+        Game::new(Origin::Steam, "steam", title, Launch::Steam { app_id: id })
+    }
+
+    #[test]
+    fn scan_marks_missing_as_unavailable() {
+        let mut c = Catalog::in_memory().unwrap();
+        c.merge_scan(Origin::Steam, &[steam(1, "A"), steam(2, "B")])
+            .unwrap();
+        c.merge_scan(Origin::Steam, &[steam(1, "A")]).unwrap();
+        let shelf = c.shelf().unwrap();
+        assert_eq!(shelf.len(), 1);
+        assert_eq!(c.all().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn manual_game_survives_scan() {
+        let mut c = Catalog::in_memory().unwrap();
+        let mc = Game::new(
+            Origin::Manual,
+            "pc",
+            "Minecraft",
+            Launch::Exe {
+                path: r"C:\Games\mc.exe".into(),
+                args: vec!["--fast".into(), "a b".into()],
+            },
+        );
+        c.upsert_manual(&mc).unwrap();
+        c.merge_scan(Origin::Manual, &[]).unwrap();
+        let got = c.get(&mc.key).unwrap().unwrap();
+        assert!(got.available);
+        assert_eq!(got.launch, mc.launch);
+    }
+
+    #[test]
+    fn hidden_and_recent() {
+        let mut c = Catalog::in_memory().unwrap();
+        c.merge_scan(Origin::Steam, &[steam(1, "A"), steam(2, "B")])
+            .unwrap();
+        let a = steam(1, "A").key;
+        let b = steam(2, "B").key;
+        c.set_hidden(&a, true).unwrap();
+        assert_eq!(c.shelf().unwrap().len(), 1);
+        c.set_hidden(&a, false).unwrap();
+        c.record_play(&a, 10, 60).unwrap();
+        c.record_play(&b, 20, 60).unwrap();
+        c.record_play(&a, 30, 60).unwrap();
+        let r: Vec<_> = c.recent(5).unwrap().into_iter().map(|g| g.title).collect();
+        assert_eq!(r, vec!["A", "B"]);
+    }
+}

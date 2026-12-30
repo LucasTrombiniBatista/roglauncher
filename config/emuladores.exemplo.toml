@@ -1,0 +1,16 @@
+# Copie para %APPDATA%\RogLauncher\config\emuladores.toml e ajuste os caminhos.
+# {rom} é trocado pelo caminho da ROM. Cada argumento é passado separado, sem shell.
+
+[systems.ps2]
+name = "PlayStation 2"
+executable = 'C:\Emulation\tools\pcsx2\pcsx2-qt.exe'
+args = ["-fullscreen", "-batch", "{rom}"]
+roms = 'D:\Emulation\roms\ps2'
+extensions = ["chd", "iso"]
+
+[systems.snes]
+name = "Super Nintendo"
+executable = 'C:\Emulation\tools\RetroArch\retroarch.exe'
+args = ["-L", 'cores\snes9x_libretro.dll', "{rom}"]
+roms = 'D:\Emulation\roms\snes'
+extensions = ["sfc", "smc", "zip"]

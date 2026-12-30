@@ -1,0 +1,4 @@
+/target
+*.db
+*.db-journal
+/config/emuladores.local.toml
