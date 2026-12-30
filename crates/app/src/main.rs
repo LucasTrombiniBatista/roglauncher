@@ -87,10 +87,7 @@ fn setup_commands(args: &[String]) -> bool {
         return true;
     }
 
-    let installed_here = std::env::current_exe()
-        .ok()
-        .zip(install::install_dir())
-        .is_some_and(|(exe, dir)| exe.starts_with(&dir));
+    let installed_here = installed_exe().is_some();
     let dev = has("--janela") || has("--falsos") || has("--sem-instalar");
     let first_time = !installed_here && !dev && !install::startup_enabled();
     if !(has("--instalar") || first_time) {
@@ -140,6 +137,13 @@ fn run_install() -> anyhow::Result<(PathBuf, String)> {
         Settings::default().save(&p.settings)?;
     }
     Ok((report.exe, lines.join("\n")))
+}
+
+/// Caminho do programa quando ele roda da pasta de instalação.
+fn installed_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = install::install_dir()?;
+    exe.starts_with(&dir).then_some(exe)
 }
 
 /// O Windows não apaga um programa aberto: uma cópia temporária apaga a pasta depois.
@@ -244,6 +248,10 @@ struct App {
     /// Armoury Crate aberto pelo launcher: volta ao foco quando ele fecha.
     armoury: Option<ArmouryWatch>,
     levels_tick: std::time::Instant,
+    /// Resposta da busca de atualização em segundo plano.
+    update_rx: Option<mpsc::Receiver<UpdateResult>>,
+    /// Versão nova baixada e conferida, esperando o jogo fechar.
+    update_ready: Option<(String, PathBuf)>,
     settings: Settings,
     /// Aparência em prévia na tela de Personalização, ainda não salva.
     preview: Option<ThemeSettings>,
@@ -276,6 +284,9 @@ fn apply_theme(ui: &MainWindow, t: &ThemeSettings) {
     th.set_layout(if t.layout == Layout::Row { 1 } else { 0 });
     th.set_animations(t.animations);
 }
+
+/// Versão nova baixada (tag, caminho), nada novo, ou o erro.
+type UpdateResult = Result<Option<(String, PathBuf)>, String>;
 
 /// Função que grava um nível de 0 a 100.
 type Setter = fn(u8) -> anyhow::Result<()>;
@@ -580,6 +591,7 @@ impl App {
                     covers,
                     theme: self.settings.theme.clone(),
                     startup: install::startup_enabled(),
+                    update: self.admin.update.clone(),
                     ..Admin::default()
                 };
                 self.refresh_device(true);
@@ -625,6 +637,85 @@ impl App {
             Ok(()) if item == menu::VOLUME => self.device.volume = Some(next),
             Ok(()) => self.device.brightness = Some(next),
             Err(e) => self.status = format!("Não deu para ajustar: {e}"),
+        }
+    }
+
+    /// Procura versão nova numa thread. Só a versão instalada se atualiza.
+    fn check_update(&mut self, manual: bool) {
+        if self.update_rx.is_some() || self.update_ready.is_some() {
+            return;
+        }
+        let Some(exe) = installed_exe() else {
+            self.admin.update = "só na versão instalada".into();
+            return;
+        };
+        if !manual && !self.settings.auto_update {
+            self.admin.update = "automática desligada em ajustes.toml".into();
+            return;
+        }
+        self.admin.update = "procurando…".into();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let run = || -> anyhow::Result<Option<(String, PathBuf)>> {
+                let up = rl_update::Updater::new();
+                let Some(rel) = up.check(env!("CARGO_PKG_VERSION"))? else {
+                    return Ok(None);
+                };
+                let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+                let path = up.download(&rel, &dir)?;
+                Ok(Some((rel.tag, path)))
+            };
+            let _ = tx.send(run().map_err(|e| e.to_string()));
+        });
+        self.update_rx = Some(rx);
+    }
+
+    /// Devolve true quando a versão nova foi instalada e o launcher deve reiniciar.
+    fn poll_update(&mut self) -> bool {
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.update_rx = None;
+                    match result {
+                        Ok(None) => {
+                            self.admin.update =
+                                format!("em dia · versão {}", env!("CARGO_PKG_VERSION"));
+                        }
+                        Ok(Some((tag, path))) => {
+                            log::info(format!("atualização {tag} baixada"));
+                            self.admin.update = format!("{tag} baixada; instala sem jogo aberto");
+                            self.update_ready = Some((tag, path));
+                        }
+                        Err(e) => {
+                            log::error(format!("atualização: {e}"));
+                            self.admin.update = format!("falhou: {e}");
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.update_rx = None,
+            }
+        }
+        // Só troca com o launcher na frente e sem jogo aberto.
+        if self.playing.is_some() || self.nav.screen != Screen::Library {
+            return false;
+        }
+        let Some((tag, path)) = self.update_ready.take() else {
+            return false;
+        };
+        let Some(exe) = installed_exe() else {
+            return false;
+        };
+        match rl_update::apply(&exe, &path) {
+            Ok(()) => {
+                log::info(format!("atualizado para {tag}"));
+                std::process::Command::new(&exe).spawn().is_ok()
+            }
+            Err(e) => {
+                log::error(format!("instalar atualização: {e}"));
+                self.status = format!("Não deu para instalar a atualização: {e}");
+                false
+            }
         }
     }
 
@@ -722,6 +813,7 @@ impl App {
         match effect {
             Effect::None | Effect::EditText => {}
             Effect::OpenArmoury => self.open_armoury(),
+            Effect::CheckUpdate => self.check_update(true),
             Effect::ToggleStartup => {
                 let on = !self.admin.startup;
                 let result = std::env::current_exe()
@@ -1169,9 +1261,15 @@ fn main() -> anyhow::Result<()> {
         device: DeviceState::default(),
         armoury: None,
         levels_tick: std::time::Instant::now(),
+        update_rx: None,
+        update_ready: None,
     };
     app.start_worker();
     app.refresh_device(false);
+    if let Some(exe) = installed_exe() {
+        rl_update::cleanup(&exe);
+    }
+    app.check_update(false);
     if app.catalog.is_some() {
         app.reload();
         app.start_scan();
@@ -1279,6 +1377,11 @@ fn main() -> anyhow::Result<()> {
                 let armoury_closed = a.poll_armoury();
                 if a.poll_levels() {
                     a.push(&ui);
+                }
+                if a.poll_update() {
+                    drop(a);
+                    let _ = slint::quit_event_loop();
+                    return;
                 }
                 // Bateria a cada 30 s, só com o launcher na frente.
                 if a.playing.is_none() && battery_tick.elapsed() > Duration::from_secs(30) {

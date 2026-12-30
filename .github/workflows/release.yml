@@ -5,6 +5,9 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -13,7 +16,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release -p roglauncher
+      - name: SHA-256
+        shell: bash
+        run: |
+          cd target/release
+          sha256sum roglauncher.exe > roglauncher.exe.sha256
+          cat roglauncher.exe.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: roglauncher
-          path: target/release/roglauncher.exe
+          path: |
+            target/release/roglauncher.exe
+            target/release/roglauncher.exe.sha256
+      # Tag: publica a release, que a atualização automática encontra.
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            target/release/roglauncher.exe target/release/roglauncher.exe.sha256 \
+            --title "$GITHUB_REF_NAME" --generate-notes
