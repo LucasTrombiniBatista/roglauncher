@@ -113,6 +113,23 @@ O instalador deixa tudo pronto, sem perguntas, e cada escolha pode ser mudada de
 
 Desinstalar desfaz tudo e devolve o app inicial original.
 
+## Atalho durante o jogo
+
+Uma combinação segurada no controle tira o usuário do jogo sem fechá-lo. Padrão: Select + Start, ajustável em `ajustes.toml` e depois na tela de Controles.
+
+| Tempo segurando | Ação |
+|---|---|
+| 0,8 s | Volta ao launcher; o jogo continua aberto |
+| 3 s | Fecha o jogo em primeiro plano (pede para fechar; encerra após 5 s) |
+
+O botão Xbox fica de fora: o XInput não o informa e ele já é usado pela Steam e pelo Armoury Crate. Steam, Explorer e Armoury Crate nunca são fechados pelo atalho. Com o jogo na frente, os outros botões não mexem no launcher.
+
+## Steam e EmuDeck
+
+Jogos da Steam abrem dentro do Big Picture: o launcher abre o Big Picture e pede o jogo em seguida. O modo normal fica como opção em `ajustes.toml`.
+
+Na primeira abertura, o launcher procura `Emulation\roms` nas unidades e os emuladores em `%APPDATA%\emudeck\Emulators`, e gera `emuladores.toml` só com os sistemas que têm ROMs e emulador instalado.
+
 ## Tecnologia
 
 Slint é a recomendação: a interface é descrita numa linguagem própria, separada da lógica em Rust, o que ajuda num visual animado.
