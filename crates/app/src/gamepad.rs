@@ -35,6 +35,7 @@ fn to_input(b: Button) -> Option<Input> {
         Button::South => Input::Accept,
         Button::East => Input::Back,
         Button::North => Input::Favorite,
+        Button::West => Input::Alt,
         Button::LeftTrigger => Input::PageLeft,
         Button::RightTrigger => Input::PageRight,
         Button::Start => Input::Menu,

@@ -195,6 +195,74 @@ impl Catalog {
         self.query(&sql)
     }
 
+    /// Capa gravada: caminho e se foi escolhida à mão.
+    pub fn cover(&self, key: &GameKey) -> anyhow::Result<Option<(PathBuf, bool)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT path, source FROM art WHERE key = ?1 AND kind = 'capa'",
+                params![key.0],
+                |r| {
+                    Ok((
+                        PathBuf::from(r.get::<_, String>(0)?),
+                        r.get::<_, String>(1)? == "manual",
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
+    /// Todas as capas, para montar o mapa na abertura.
+    pub fn covers(&self) -> anyhow::Result<Vec<(GameKey, PathBuf)>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT key, path FROM art WHERE kind = 'capa'")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((GameKey(r.get(0)?), PathBuf::from(r.get::<_, String>(1)?)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Grava a capa. Uma capa automática nunca substitui uma escolhida à mão.
+    pub fn set_cover(
+        &self,
+        key: &GameKey,
+        path: &Path,
+        manual: bool,
+        now: i64,
+    ) -> anyhow::Result<bool> {
+        let source = if manual { "manual" } else { "sgdb" };
+        let n = self.db.execute(
+            "INSERT INTO art (key, kind, path, source, fetched_at) VALUES (?1, 'capa', ?2, ?3, ?4)
+             ON CONFLICT(key, kind) DO UPDATE SET path = excluded.path, source = excluded.source,
+                fetched_at = excluded.fetched_at
+             WHERE art.source != 'manual' OR excluded.source = 'manual'",
+            params![key.0, path.to_string_lossy(), source, now],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Jogos sem nenhuma capa, para a busca automática.
+    pub fn missing_covers(&self) -> anyhow::Result<Vec<Game>> {
+        self.query(&format!(
+            "{SELECT} WHERE available = 1 AND NOT EXISTS
+                (SELECT 1 FROM art WHERE art.key = game.key AND art.kind = 'capa')"
+        ))
+    }
+
+    /// Apaga as capas automáticas e devolve os arquivos para remover. As manuais ficam.
+    pub fn clear_auto_covers(&self) -> anyhow::Result<Vec<PathBuf>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT path FROM art WHERE source != 'manual'")?;
+        let paths = stmt
+            .query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        self.db
+            .execute("DELETE FROM art WHERE source != 'manual'", [])?;
+        Ok(paths)
+    }
+
     fn query(&self, sql: &str) -> anyhow::Result<Vec<Game>> {
         let mut stmt = self.db.prepare(sql)?;
         let rows = stmt.query_map([], row_to_game)?;
@@ -310,6 +378,24 @@ mod tests {
         let got = c.get(&mc.key).unwrap().unwrap();
         assert!(got.available);
         assert_eq!(got.launch, mc.launch);
+    }
+
+    #[test]
+    fn covers_manual_wins() {
+        let mut c = Catalog::in_memory().unwrap();
+        c.merge_scan(Origin::Steam, &[steam(1, "A"), steam(2, "B")])
+            .unwrap();
+        let a = steam(1, "A").key;
+        assert_eq!(c.missing_covers().unwrap().len(), 2);
+        assert!(c.set_cover(&a, Path::new("auto.jpg"), false, 1).unwrap());
+        assert!(c.set_cover(&a, Path::new("mao.jpg"), true, 2).unwrap());
+        assert!(!c.set_cover(&a, Path::new("auto2.jpg"), false, 3).unwrap());
+        assert_eq!(c.cover(&a).unwrap(), Some((PathBuf::from("mao.jpg"), true)));
+        assert_eq!(c.missing_covers().unwrap().len(), 1);
+        c.set_cover(&steam(2, "B").key, Path::new("b.jpg"), false, 4)
+            .unwrap();
+        assert_eq!(c.clear_auto_covers().unwrap(), vec![PathBuf::from("b.jpg")]);
+        assert_eq!(c.covers().unwrap().len(), 1);
     }
 
     #[test]

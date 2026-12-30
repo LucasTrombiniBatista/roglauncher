@@ -51,10 +51,10 @@ São 14 semanas a cerca de 10 horas cada, de 04/01 a 11/04/2027 (data de início
 
 ## Etapa 3: capas
 
-- [ ] Cliente do SteamGridDB com chave no Gerenciador de Credenciais
-- [ ] Cache local e cartão com título quando faltar imagem
-- [ ] Escolha manual, nunca sobrescrita
-- [ ] Carregar só o visível; liberar ao abrir um jogo
+- [x] Cliente do SteamGridDB com chave no Gerenciador de Credenciais
+- [x] Cache local e cartão com título quando faltar imagem
+- [x] Escolha manual, nunca sobrescrita
+- [x] Carregar só o visível; liberar ao abrir um jogo
 
 **Pronto quando:** funciona sem internet depois da primeira busca.
 

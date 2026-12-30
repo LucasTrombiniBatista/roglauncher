@@ -1,16 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod admin;
+mod covers;
 mod gamepad;
 mod library;
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use admin::{Admin, Effect, FieldKind, Tab};
+use admin::{Admin, CoverInfo, Effect, FieldKind};
 use rl_core::nav::{Command, Input, Nav, Screen};
 use rl_core::{Catalog, EmulatorConfig, Game, GameKey, Launch, Origin, Settings, SteamMode};
 use rl_system::session::{Event, Session};
@@ -27,6 +29,7 @@ struct Paths {
     db: PathBuf,
     emulators: PathBuf,
     settings: PathBuf,
+    covers: PathBuf,
 }
 
 fn paths() -> anyhow::Result<Paths> {
@@ -36,6 +39,7 @@ fn paths() -> anyhow::Result<Paths> {
         db: dirs.data_dir().join("catalogo.db"),
         emulators: dirs.config_dir().join("emuladores.toml"),
         settings: dirs.config_dir().join("ajustes.toml"),
+        covers: dirs.data_dir().join("capas"),
     })
 }
 
@@ -111,6 +115,31 @@ struct App {
     error: String,
     playing: Option<Playing>,
     scan: Option<mpsc::Receiver<Result<(), String>>>,
+    /// Capas gravadas no cache, por jogo.
+    cover_paths: HashMap<GameKey, PathBuf>,
+    /// Capas decodificadas: só as da janela visível ficam na memória.
+    images: RefCell<HashMap<GameKey, slint::Image>>,
+    worker: Option<covers::Worker>,
+    cover_status: String,
+    picker: Option<Picker>,
+}
+
+/// Troca manual de capa, aberta no detalhe com Ⓧ.
+struct Picker {
+    key: GameKey,
+    options: Vec<(String, slint::Image)>,
+    focus: usize,
+    loading: bool,
+}
+
+fn image_from_bytes(bytes: &[u8]) -> Option<slint::Image> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+    );
+    Some(slint::Image::from_rgba8(buf))
 }
 
 impl App {
@@ -131,6 +160,154 @@ impl App {
         self.rows = library::build_rows(&self.games, &recent, &self.emus);
         self.nav
             .set_rows(self.rows.iter().map(|r| r.games.len()).collect());
+        if let Some(c) = &self.catalog {
+            self.cover_paths = c.covers().unwrap_or_default().into_iter().collect();
+            self.admin.covers = CoverInfo {
+                has_key: self.worker.is_some(),
+                missing: c.missing_covers().map(|v| v.len()).unwrap_or(0),
+            };
+        }
+    }
+
+    /// Liga a busca de capas se houver chave salva.
+    fn start_worker(&mut self) {
+        if self.catalog.is_none() {
+            return;
+        }
+        if let Some(key) = rl_system::secrets::read(rl_system::secrets::TARGET) {
+            self.worker = Some(covers::Worker::start(
+                key,
+                self.paths.db.clone(),
+                self.paths.covers.clone(),
+            ));
+            self.admin.covers.has_key = true;
+        }
+    }
+
+    /// Respostas da busca de capas. Devolve true se a tela precisa atualizar.
+    fn poll_covers(&mut self) -> bool {
+        let Some(w) = &self.worker else { return false };
+        let mut changed = false;
+        while let Ok(done) = w.rx.try_recv() {
+            changed = true;
+            match done {
+                covers::Done::Saved { key, path } => {
+                    self.images.borrow_mut().remove(&key);
+                    self.cover_paths.insert(key, path);
+                    self.admin.covers.missing = self.admin.covers.missing.saturating_sub(1);
+                }
+                covers::Done::Progress { done, total } => {
+                    self.cover_status = format!("Baixando capas {done} de {total}…");
+                }
+                covers::Done::Finished { saved } => {
+                    self.cover_status = String::new();
+                    if saved > 0 {
+                        self.status = format!("{saved} capas novas.");
+                    }
+                }
+                covers::Done::Candidates { key, options } => {
+                    if let Some(p) = self.picker.as_mut().filter(|p| p.key == key) {
+                        p.options = options
+                            .into_iter()
+                            .filter_map(|(c, bytes)| {
+                                image_from_bytes(&bytes).map(|img| (c.url, img))
+                            })
+                            .collect();
+                        p.loading = false;
+                    }
+                }
+                covers::Done::Error(msg) => {
+                    self.cover_status = String::new();
+                    if let Some(p) = &mut self.picker {
+                        p.loading = false;
+                    }
+                    self.status = msg;
+                }
+            }
+        }
+        changed
+    }
+
+    fn open_picker(&mut self, g: &Game) {
+        let Some(w) = &self.worker else {
+            self.picker = Some(Picker {
+                key: g.key.clone(),
+                options: Vec::new(),
+                focus: 0,
+                loading: false,
+            });
+            self.status = "Sem chave do SteamGridDB: escolha um arquivo de imagem.".into();
+            return;
+        };
+        let steam_app = match g.launch {
+            Launch::Steam { app_id } => Some(app_id),
+            _ => None,
+        };
+        w.send(covers::Job::Candidates {
+            key: g.key.clone(),
+            steam_app,
+            title: g.title.clone(),
+        });
+        self.picker = Some(Picker {
+            key: g.key.clone(),
+            options: Vec::new(),
+            focus: 0,
+            loading: true,
+        });
+    }
+
+    fn picker_input(&mut self, input: Input) {
+        let Some(p) = &mut self.picker else { return };
+        let last = p.options.len(); // a última opção é "Escolher arquivo"
+        match input {
+            Input::Left => p.focus = p.focus.saturating_sub(1),
+            Input::Right => p.focus = (p.focus + 1).min(last),
+            Input::Back | Input::Alt => self.picker = None,
+            Input::Accept if p.focus < last => {
+                let job = covers::Job::Pick {
+                    key: p.key.clone(),
+                    url: p.options[p.focus].0.clone(),
+                };
+                if let Some(w) = &self.worker {
+                    w.send(job);
+                    self.status = "Baixando a capa escolhida…".into();
+                }
+                self.picker = None;
+            }
+            Input::Accept => {
+                let key = p.key.clone();
+                self.picker = None;
+                let file = rfd::FileDialog::new()
+                    .add_filter("Imagem", &["png", "jpg", "jpeg", "webp"])
+                    .pick_file();
+                let (Some(file), Some(c)) = (file, &self.catalog) else {
+                    return;
+                };
+                let cache = rl_art::ArtCache::new(&self.paths.covers);
+                match cache.store_file(&key, &file).and_then(|path| {
+                    c.set_cover(&key, &path, true, unix_now())?;
+                    Ok(path)
+                }) {
+                    Ok(path) => {
+                        self.images.borrow_mut().remove(&key);
+                        self.cover_paths.insert(key, path);
+                        self.status = "Capa trocada.".into();
+                    }
+                    Err(e) => self.status = format!("Imagem não aceita: {e}"),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Capa decodificada do jogo, carregada na primeira vez que aparece.
+    fn cover_image(&self, key: &GameKey) -> Option<slint::Image> {
+        if let Some(img) = self.images.borrow().get(key) {
+            return Some(img.clone());
+        }
+        let img = slint::Image::load_from_path(self.cover_paths.get(key)?).ok()?;
+        self.images.borrow_mut().insert(key.clone(), img.clone());
+        Some(img)
     }
 
     fn start_scan(&mut self) {
@@ -149,6 +326,11 @@ impl App {
                     self.status = format!("Falha ao procurar jogos: {e}");
                 }
                 self.reload();
+                if let Some(w) = &self.worker {
+                    if self.admin.covers.missing > 0 {
+                        w.send(covers::Job::Missing);
+                    }
+                }
                 true
             }
             Err(mpsc::TryRecvError::Empty) => false,
@@ -168,6 +350,10 @@ impl App {
             return;
         }
         self.status.clear();
+        if self.picker.is_some() {
+            self.picker_input(input);
+            return;
+        }
         if self.nav.screen == Screen::Admin {
             let effect = self.admin.input(input, &self.all_games, &self.emus);
             self.apply(effect);
@@ -195,8 +381,18 @@ impl App {
                     self.launch(&g);
                 }
             }
+            Command::ChangeCover { row, item } => {
+                if let Some(i) = self.game_at(row, item) {
+                    let g = self.games[i].clone();
+                    self.open_picker(&g);
+                }
+            }
             Command::MenuItem(0) => {
-                self.admin = Admin::default();
+                let covers = self.admin.covers;
+                self.admin = Admin {
+                    covers,
+                    ..Admin::default()
+                };
                 self.nav.screen = Screen::Admin;
             }
             Command::MenuItem(_) => {
@@ -278,6 +474,38 @@ impl App {
                 self.admin.focus = 0;
                 self.save_emulators("Sistema excluído.");
             }
+            Effect::SaveKey(key) => {
+                match rl_system::secrets::write(rl_system::secrets::TARGET, &key) {
+                    Ok(()) => {
+                        self.start_worker();
+                        if let Some(w) = &self.worker {
+                            w.send(covers::Job::Missing);
+                        }
+                        self.admin.message = "Chave salva. Buscando capas…".into();
+                    }
+                    Err(e) => self.admin.message = e.to_string(),
+                }
+            }
+            Effect::FetchCovers => {
+                if let Some(w) = &self.worker {
+                    w.send(covers::Job::Missing);
+                    self.admin.message = "Buscando capas em segundo plano…".into();
+                }
+            }
+            Effect::ClearCovers => {
+                let Some(c) = &self.catalog else { return };
+                match c.clear_auto_covers() {
+                    Ok(paths) => {
+                        for p in &paths {
+                            let _ = std::fs::remove_file(p);
+                        }
+                        self.images.borrow_mut().clear();
+                        self.admin.message = format!("{} capas apagadas.", paths.len());
+                        self.reload();
+                    }
+                    Err(e) => self.admin.message = e.to_string(),
+                }
+            }
             Effect::TestEmulator(cfg) => {
                 let mut one = EmulatorConfig::default();
                 one.systems.insert("teste".into(), cfg.clone());
@@ -327,6 +555,8 @@ impl App {
             .and_then(|p| rl_system::execute(&p, steam_app));
         match result {
             Ok(session) => {
+                // Durante o jogo, nenhuma capa fica na memória.
+                self.images.borrow_mut().clear();
                 self.playing = Some(Playing {
                     key: Some(g.key.clone()),
                     title: g.title.clone(),
@@ -387,14 +617,21 @@ impl App {
         let end = (sel + WINDOW + 1).min(row.len());
         let item = |i: usize| {
             let g = &self.games[i];
+            let cover = self.cover_image(&g.key);
             GameItem {
                 title: g.title.as_str().into(),
                 system: library::system_name(&g.system, &self.emus).into(),
                 tint: library::tint(&g.title),
                 favorite: g.favorite,
+                has_cover: cover.is_some(),
+                cover: cover.unwrap_or_default(),
             }
         };
-        let visible: Vec<GameItem> = row[start.min(end)..end].iter().map(|&i| item(i)).collect();
+        let window = &row[start.min(end)..end];
+        let visible: Vec<GameItem> = window.iter().map(|&i| item(i)).collect();
+        // Solta da memória as capas que saíram da tela.
+        let keep: HashSet<&GameKey> = window.iter().map(|&i| &self.games[i].key).collect();
+        self.images.borrow_mut().retain(|k, _| keep.contains(k));
         ui.set_items(ModelRc::new(VecModel::from(visible)));
         ui.set_item_index(sel.saturating_sub(start) as i32);
         ui.set_item_total(row.len() as i32);
@@ -411,11 +648,33 @@ impl App {
             Screen::Admin => 4,
         });
         ui.set_menu_index(self.nav.menu_focus as i32);
-        let status = if self.status.is_empty() && self.scan.is_some() {
+        let status = if !self.status.is_empty() {
+            self.status.as_str()
+        } else if self.scan.is_some() {
             "Procurando jogos…"
         } else {
-            &self.status
+            self.cover_status.as_str()
         };
+        match &self.picker {
+            None => ui.set_picker_open(false),
+            Some(p) => {
+                ui.set_picker_open(true);
+                ui.set_picker_loading(p.loading);
+                let imgs: Vec<slint::Image> = p.options.iter().map(|(_, i)| i.clone()).collect();
+                ui.set_picker_options(ModelRc::new(VecModel::from(imgs)));
+                ui.set_picker_focus(p.focus as i32);
+                let note = if p.loading {
+                    "Buscando no SteamGridDB…"
+                } else if self.worker.is_none() {
+                    "Sem chave do SteamGridDB: escolha um arquivo de imagem."
+                } else if p.options.is_empty() {
+                    "Nada encontrado. Escolha um arquivo de imagem."
+                } else {
+                    "A capa escolhida não é trocada pela busca automática."
+                };
+                ui.set_picker_note(note.into());
+            }
+        }
         ui.set_status(SharedString::from(status));
         ui.set_error_text(SharedString::from(self.error.as_str()));
         ui.set_launching(
@@ -430,7 +689,7 @@ impl App {
 
     fn push_admin(&self, ui: &MainWindow) {
         let a = &self.admin;
-        ui.set_admin_tab(if a.tab == Tab::Games { 0 } else { 1 });
+        ui.set_admin_tab(a.tab.index() as i32);
         ui.set_admin_filter(a.filter.label().into());
         let all = a.rows(&self.all_games, &self.emus);
         let start = a
@@ -473,6 +732,7 @@ impl App {
                 ui.set_form_fields(ModelRc::new(VecModel::from(fields)));
                 ui.set_form_focus(f.focus as i32);
                 ui.set_editing(f.editing);
+                ui.set_edit_secret(f.focused().id == "chave");
             }
         }
     }
@@ -490,6 +750,7 @@ fn parse_input(k: &str) -> Option<Input> {
         "lb" => Input::PageLeft,
         "rb" => Input::PageRight,
         "start" => Input::Menu,
+        "x" => Input::Alt,
         _ => return None,
     })
 }
@@ -529,7 +790,13 @@ fn main() -> anyhow::Result<()> {
         error: String::new(),
         playing: None,
         scan: None,
+        cover_paths: HashMap::new(),
+        images: RefCell::new(HashMap::new()),
+        worker: None,
+        cover_status: String::new(),
+        picker: None,
     };
+    app.start_worker();
     if app.catalog.is_some() {
         app.reload();
         app.start_scan();
@@ -633,7 +900,7 @@ fn main() -> anyhow::Result<()> {
             move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let mut a = app.borrow_mut();
-                let scanned = a.poll_scan();
+                let scanned = a.poll_scan() | a.poll_covers();
                 let ended = a.poll_session();
                 if scanned || ended {
                     a.push(&ui);
