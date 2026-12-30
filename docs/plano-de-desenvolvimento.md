@@ -38,14 +38,14 @@ São 14 semanas a cerca de 10 horas cada, de 04/01 a 11/04/2027 (data de início
 
 ## Etapa 2: biblioteca
 
-- [ ] Banco SQLite com migrações e tabelas `game`, `art`, `play`
-- [ ] Leitura de `libraryfolders.vdf` e `appmanifest`, com arquivos de exemplo nos testes
-- [ ] Varredura de ROMs configurada por TOML
-- [ ] Varredura em segundo plano, abrindo pelo catálogo salvo
-- [ ] Favoritos, recentes e coleções
-- [ ] Estados de carregamento e falha ao abrir
-- [ ] Cadastro manual de jogos (executável, ROM, link) com campos `manual` e `oculto`
-- [ ] Cadastro de emuladores gravando em `emuladores.toml`, com botão de teste
+- [x] Banco SQLite com migrações e tabelas `game`, `art`, `play`
+- [x] Leitura de `libraryfolders.vdf` e `appmanifest`, com arquivos de exemplo nos testes
+- [x] Varredura de ROMs configurada por TOML
+- [x] Varredura em segundo plano, abrindo pelo catálogo salvo
+- [x] Favoritos, recentes e coleções
+- [x] Estados de carregamento e falha ao abrir
+- [x] Cadastro manual de jogos (executável, ROM, link) com campos `manual` e `oculto`
+- [x] Cadastro de emuladores gravando em `emuladores.toml`, com botão de teste
 
 **Pronto quando:** um jogo de cada origem abre e volta, só pelo controle.
 

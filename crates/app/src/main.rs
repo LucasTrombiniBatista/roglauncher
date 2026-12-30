@@ -1,15 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod admin;
 mod gamepad;
 mod library;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::Duration;
 
+use admin::{Admin, Effect, FieldKind, Tab};
 use rl_core::nav::{Command, Input, Nav, Screen};
-use rl_core::{Catalog, EmulatorConfig, Game, Launch, Origin, Settings, SteamMode};
+use rl_core::{Catalog, EmulatorConfig, Game, GameKey, Launch, Origin, Settings, SteamMode};
 use rl_system::session::{Event, Session};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -17,6 +20,8 @@ slint::include_modules!();
 
 /// Itens desenhados de cada lado do foco: a estante só cria o que aparece.
 const WINDOW: usize = 14;
+/// Linhas visíveis nas listas de Configurações.
+const LIST_ROWS: usize = 8;
 
 struct Paths {
     db: PathBuf,
@@ -42,7 +47,7 @@ fn steam_root() -> Option<PathBuf> {
 }
 
 /// Na primeira vez, monta emuladores.toml a partir das pastas do EmuDeck.
-fn load_or_detect_emulators(path: &std::path::Path) -> anyhow::Result<EmulatorConfig> {
+fn load_or_detect_emulators(path: &Path) -> anyhow::Result<EmulatorConfig> {
     if path.exists() {
         return EmulatorConfig::load(path);
     }
@@ -60,28 +65,59 @@ fn load_or_detect_emulators(path: &std::path::Path) -> anyhow::Result<EmulatorCo
     Ok(cfg)
 }
 
+/// Varre Steam e ROMs numa thread, com a própria conexão ao banco.
+fn scan_in_background(db: PathBuf, emus: EmulatorConfig) -> mpsc::Receiver<Result<(), String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let run = || -> anyhow::Result<()> {
+            let mut c = Catalog::open(&db)?;
+            if let Some(root) = steam_root() {
+                c.merge_scan(Origin::Steam, &rl_sources::steam::scan(&root)?)?;
+            }
+            c.merge_scan(Origin::Rom, &rl_sources::roms::scan(&emus))?;
+            Ok(())
+        };
+        let _ = tx.send(run().map_err(|e| e.to_string()));
+    });
+    rx
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 struct Playing {
-    key: rl_core::GameKey,
+    key: Option<GameKey>,
+    title: String,
     session: Session,
     started_unix: i64,
 }
 
 struct App {
+    paths: Paths,
     catalog: Option<Catalog>,
     emus: EmulatorConfig,
     steam: SteamMode,
     games: Vec<Game>,
+    /// Todos os jogos, inclusive ocultos, para a aba de cadastro.
+    all_games: Vec<Game>,
     rows: Vec<library::Row>,
     nav: Nav,
+    admin: Admin,
     status: String,
     error: String,
     playing: Option<Playing>,
+    scan: Option<mpsc::Receiver<Result<(), String>>>,
 }
 
 impl App {
     fn reload(&mut self) {
         if let Some(c) = &self.catalog {
             self.games = c.shelf().unwrap_or_default();
+            self.all_games = c.all().unwrap_or_default();
         }
         let recent: Vec<usize> = match &self.catalog {
             Some(c) => c
@@ -97,6 +133,32 @@ impl App {
             .set_rows(self.rows.iter().map(|r| r.games.len()).collect());
     }
 
+    fn start_scan(&mut self) {
+        if self.catalog.is_some() && self.scan.is_none() {
+            self.scan = Some(scan_in_background(self.paths.db.clone(), self.emus.clone()));
+        }
+    }
+
+    /// Devolve true quando a varredura terminou e a tela precisa atualizar.
+    fn poll_scan(&mut self) -> bool {
+        let Some(rx) = &self.scan else { return false };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.scan = None;
+                if let Err(e) = result {
+                    self.status = format!("Falha ao procurar jogos: {e}");
+                }
+                self.reload();
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.scan = None;
+                true
+            }
+        }
+    }
+
     fn game_at(&self, row: usize, item: usize) -> Option<usize> {
         self.rows.get(row)?.games.get(item).copied()
     }
@@ -106,6 +168,11 @@ impl App {
             return;
         }
         self.status.clear();
+        if self.nav.screen == Screen::Admin {
+            let effect = self.admin.input(input, &self.all_games, &self.emus);
+            self.apply(effect);
+            return;
+        }
         match self.nav.input(input) {
             Command::None => {}
             Command::ToggleFavorite { row, item } => {
@@ -123,32 +190,148 @@ impl App {
                     .set_rows(self.rows.iter().map(|r| r.games.len()).collect());
             }
             Command::Launch { row, item } => {
-                let Some(i) = self.game_at(row, item) else {
-                    return;
-                };
-                self.launch(i);
+                if let Some(i) = self.game_at(row, item) {
+                    let g = self.games[i].clone();
+                    self.launch(&g);
+                }
+            }
+            Command::MenuItem(0) => {
+                self.admin = Admin::default();
+                self.nav.screen = Screen::Admin;
+            }
+            Command::MenuItem(_) => {
+                if let Err(e) = rl_system::open_armoury_crate() {
+                    self.status = e.to_string();
+                }
             }
         }
     }
 
-    fn launch(&mut self, i: usize) {
-        let g = self.games[i].clone();
+    /// Executa o que a tela de Configurações pediu.
+    fn apply(&mut self, effect: Effect) {
+        match effect {
+            Effect::None | Effect::EditText => {}
+            Effect::Close => {
+                self.nav.screen = Screen::Library;
+                self.reload();
+            }
+            Effect::Pick { folder } => {
+                let dlg = rfd::FileDialog::new();
+                let picked = if folder {
+                    dlg.pick_folder()
+                } else {
+                    dlg.pick_file()
+                };
+                if let Some(p) = picked {
+                    self.admin.picked(p);
+                }
+            }
+            Effect::SaveGame { mut game, replaces } => {
+                let Some(c) = &self.catalog else { return };
+                if let Some(old) = &replaces {
+                    game.favorite = self.all_games.iter().any(|g| &g.key == old && g.favorite);
+                    if *old != game.key {
+                        let _ = c.remove_manual(old);
+                    }
+                }
+                match c.upsert_manual(&game) {
+                    Ok(()) => self.admin.message = format!("{} salvo.", game.title),
+                    Err(e) => self.admin.message = e.to_string(),
+                }
+                self.reload();
+            }
+            Effect::DeleteGame(key) => {
+                if let Some(c) = &self.catalog {
+                    let _ = c.remove_manual(&key);
+                }
+                self.admin.message = "Jogo excluído.".into();
+                self.reload();
+                self.admin.focus = 0;
+            }
+            Effect::ToggleHidden(key) => {
+                let hidden = self
+                    .all_games
+                    .iter()
+                    .find(|g| g.key == key)
+                    .map(|g| !g.hidden)
+                    .unwrap_or(false);
+                if let Some(c) = &self.catalog {
+                    let _ = c.set_hidden(&key, hidden);
+                }
+                self.admin.message = if hidden {
+                    "Oculto da estante."
+                } else {
+                    "De volta à estante."
+                }
+                .into();
+                self.reload();
+            }
+            Effect::SaveEmulator { id, cfg, replaces } => {
+                if let Some(old) = replaces {
+                    self.emus.systems.remove(&old);
+                }
+                self.emus.systems.insert(id, cfg);
+                self.save_emulators("Sistema salvo. Procurando ROMs…");
+            }
+            Effect::DeleteEmulator(id) => {
+                self.emus.systems.remove(&id);
+                self.admin.focus = 0;
+                self.save_emulators("Sistema excluído.");
+            }
+            Effect::TestEmulator(cfg) => {
+                let mut one = EmulatorConfig::default();
+                one.systems.insert("teste".into(), cfg.clone());
+                match rl_sources::roms::scan(&one).into_iter().next() {
+                    None => self.admin.message = "Nenhuma ROM com essas extensões na pasta.".into(),
+                    Some(g) => {
+                        let Launch::Rom { path } = &g.launch else {
+                            return;
+                        };
+                        let plan = rl_system::Plan::Run {
+                            program: cfg.executable.clone(),
+                            args: cfg.args_for(path),
+                        };
+                        match rl_system::execute(&plan, None) {
+                            Ok(session) => {
+                                self.playing = Some(Playing {
+                                    key: None,
+                                    title: g.title,
+                                    session,
+                                    started_unix: unix_now(),
+                                })
+                            }
+                            Err(e) => self.admin.message = e.to_string(),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_emulators(&mut self, ok: &str) {
+        match self.emus.save(&self.paths.emulators) {
+            Ok(()) => {
+                self.admin.message = ok.into();
+                self.start_scan();
+            }
+            Err(e) => self.admin.message = format!("Não deu para salvar emuladores.toml: {e}"),
+        }
+    }
+
+    fn launch(&mut self, g: &Game) {
         let steam_app = match g.launch {
             Launch::Steam { app_id } => Some(app_id),
             _ => None,
         };
-        let result = rl_system::plan(&g, &self.emus, self.steam)
+        let result = rl_system::plan(g, &self.emus, self.steam)
             .and_then(|p| rl_system::execute(&p, steam_app));
         match result {
             Ok(session) => {
-                let started_unix = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
                 self.playing = Some(Playing {
-                    key: g.key,
+                    key: Some(g.key.clone()),
+                    title: g.title.clone(),
                     session,
-                    started_unix,
+                    started_unix: unix_now(),
                 });
                 self.nav.screen = Screen::Library;
             }
@@ -167,8 +350,8 @@ impl App {
         match p.session.poll() {
             Event::Running => false,
             Event::Ended { seconds } => {
-                if let Some(c) = &self.catalog {
-                    let _ = c.record_play(&p.key, p.started_unix, seconds as i64);
+                if let (Some(c), Some(key)) = (&self.catalog, &p.key) {
+                    let _ = c.record_play(key, p.started_unix, seconds as i64);
                 }
                 self.playing = None;
                 self.reload();
@@ -180,17 +363,6 @@ impl App {
                 true
             }
         }
-    }
-
-    fn playing_title(&self) -> String {
-        let Some(p) = &self.playing else {
-            return String::new();
-        };
-        self.games
-            .iter()
-            .find(|g| g.key == p.key)
-            .map(|g| g.title.clone())
-            .unwrap_or_default()
     }
 
     fn push(&self, ui: &MainWindow) {
@@ -224,7 +396,7 @@ impl App {
         };
         let visible: Vec<GameItem> = row[start.min(end)..end].iter().map(|&i| item(i)).collect();
         ui.set_items(ModelRc::new(VecModel::from(visible)));
-        ui.set_item_index((sel - start) as i32);
+        ui.set_item_index(sel.saturating_sub(start) as i32);
         ui.set_item_total(row.len() as i32);
         ui.set_item_number(sel as i32 + 1);
         if let Some(&i) = row.get(sel) {
@@ -236,10 +408,73 @@ impl App {
             Screen::Detail => 1,
             Screen::QuickMenu => 2,
             Screen::Error => 3,
+            Screen::Admin => 4,
         });
-        ui.set_status(SharedString::from(self.status.as_str()));
+        ui.set_menu_index(self.nav.menu_focus as i32);
+        let status = if self.status.is_empty() && self.scan.is_some() {
+            "Procurando jogos…"
+        } else {
+            &self.status
+        };
+        ui.set_status(SharedString::from(status));
         ui.set_error_text(SharedString::from(self.error.as_str()));
-        ui.set_launching(self.playing_title().into());
+        ui.set_launching(
+            self.playing
+                .as_ref()
+                .map(|p| p.title.as_str())
+                .unwrap_or("")
+                .into(),
+        );
+        self.push_admin(ui);
+    }
+
+    fn push_admin(&self, ui: &MainWindow) {
+        let a = &self.admin;
+        ui.set_admin_tab(if a.tab == Tab::Games { 0 } else { 1 });
+        ui.set_admin_filter(a.filter.label().into());
+        let all = a.rows(&self.all_games, &self.emus);
+        let start = a
+            .focus
+            .saturating_sub(LIST_ROWS / 2)
+            .min(all.len().saturating_sub(LIST_ROWS));
+        let shown: Vec<AdminRow> = all
+            .iter()
+            .skip(start)
+            .take(LIST_ROWS)
+            .map(|r| AdminRow {
+                title: r.title.as_str().into(),
+                detail: r.detail.as_str().into(),
+                warn: r.warn,
+            })
+            .collect();
+        ui.set_admin_rows(ModelRc::new(VecModel::from(shown)));
+        ui.set_admin_focus((a.focus - start) as i32);
+        ui.set_admin_count((all.len() - 1) as i32);
+        ui.set_admin_message(a.message.as_str().into());
+        match &a.form {
+            None => ui.set_form_open(false),
+            Some(f) => {
+                ui.set_form_open(true);
+                ui.set_form_title(f.title().into());
+                let fields: Vec<FormField> = f
+                    .fields
+                    .iter()
+                    .map(|x| FormField {
+                        label: x.label.into(),
+                        value: x.display().into(),
+                        kind: match x.kind {
+                            FieldKind::Text => 0,
+                            FieldKind::Choice(_) => 1,
+                            FieldKind::File { .. } => 2,
+                            FieldKind::Button => 3,
+                        },
+                    })
+                    .collect();
+                ui.set_form_fields(ModelRc::new(VecModel::from(fields)));
+                ui.set_form_focus(f.focus as i32);
+                ui.set_editing(f.editing);
+            }
+        }
     }
 }
 
@@ -275,33 +510,29 @@ fn main() -> anyhow::Result<()> {
     }
     let emus = load_or_detect_emulators(&p.emulators)?;
 
+    // Abre pelo catálogo salvo; a varredura roda depois, em segundo plano.
     let (catalog, games) = match fake {
         Some(n) => (None, library::fake(n)),
-        None => {
-            let mut c = Catalog::open(&p.db)?;
-            if let Some(root) = steam_root() {
-                if let Ok(found) = rl_sources::steam::scan(&root) {
-                    c.merge_scan(Origin::Steam, &found)?;
-                }
-            }
-            c.merge_scan(Origin::Rom, &rl_sources::roms::scan(&emus))?;
-            (Some(c), Vec::new())
-        }
+        None => (Some(Catalog::open(&p.db)?), Vec::new()),
     };
-
     let mut app = App {
+        paths: p,
         catalog,
         emus,
         steam: settings.steam,
+        all_games: games.clone(),
         games,
         rows: Vec::new(),
         nav: Nav::new(Vec::new()),
+        admin: Admin::default(),
         status: String::new(),
         error: String::new(),
         playing: None,
+        scan: None,
     };
     if app.catalog.is_some() {
         app.reload();
+        app.start_scan();
     } else {
         app.rows = library::build_rows(&app.games, &[], &app.emus);
         app.nav
@@ -321,8 +552,32 @@ fn main() -> anyhow::Result<()> {
         Rc::new(move |input| {
             let Some(ui) = weak.upgrade() else { return };
             let mut a = app.borrow_mut();
+            // Com a caixa de texto aberta, Ⓐ confirma e Ⓑ cancela.
+            if a.admin.is_editing() {
+                match input {
+                    Input::Accept => a.admin.commit_text(&ui.get_edit_text()),
+                    Input::Back => a.admin.cancel_text(),
+                    _ => return,
+                }
+                a.push(&ui);
+                ui.invoke_refocus();
+                return;
+            }
             a.handle(input);
+            let started_edit = a.admin.is_editing();
+            if started_edit {
+                let value = a
+                    .admin
+                    .form
+                    .as_ref()
+                    .map(|f| f.focused().value.clone())
+                    .unwrap_or_default();
+                ui.set_edit_text(value.into());
+            }
             a.push(&ui);
+            if started_edit {
+                rl_system::open_touch_keyboard();
+            }
         })
     };
 
@@ -346,21 +601,45 @@ fn main() -> anyhow::Result<()> {
             }
         });
     }
-
-    // Fim do jogo: grava o tempo jogado e traz o launcher de volta.
-    let session_timer = slint::Timer::default();
     {
         let app = app.clone();
         let weak = ui.as_weak();
-        session_timer.start(
+        ui.on_commit_edit(move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            a.admin.commit_text(&text);
+            a.push(&ui);
+        });
+    }
+    {
+        let app = app.clone();
+        let weak = ui.as_weak();
+        ui.on_cancel_edit(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            a.admin.cancel_text();
+            a.push(&ui);
+        });
+    }
+
+    // Fim do jogo e fim da varredura.
+    let poll_timer = slint::Timer::default();
+    {
+        let app = app.clone();
+        let weak = ui.as_weak();
+        poll_timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(500),
             move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let mut a = app.borrow_mut();
-                if a.poll_session() {
+                let scanned = a.poll_scan();
+                let ended = a.poll_session();
+                if scanned || ended {
                     a.push(&ui);
-                    drop(a);
+                }
+                drop(a);
+                if ended {
                     rl_system::window::bring_to_front(gamepad::WINDOW_TITLE);
                 }
             },
