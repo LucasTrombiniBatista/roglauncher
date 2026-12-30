@@ -5,6 +5,7 @@ use std::process::Command;
 
 use rl_core::{EmulatorConfig, Game, Launch, SteamMode};
 
+pub mod secrets;
 pub mod session;
 pub mod window;
 

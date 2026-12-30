@@ -10,6 +10,18 @@ use rl_core::{args, EmulatorConfig, Game, GameKey, Launch, Origin, SystemConfig}
 pub enum Tab {
     Games,
     Emulators,
+    Covers,
+}
+
+impl Tab {
+    const ORDER: [Tab; 3] = [Tab::Games, Tab::Emulators, Tab::Covers];
+    pub fn index(self) -> usize {
+        Self::ORDER.iter().position(|t| *t == self).unwrap_or(0)
+    }
+    fn step(self, by: isize) -> Tab {
+        let n = Self::ORDER.len() as isize;
+        Self::ORDER[(self.index() as isize + by).rem_euclid(n) as usize]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +85,11 @@ impl Field {
 
     /// Texto mostrado na tela.
     pub fn display(&self) -> String {
+        // A chave nunca aparece inteira na tela.
+        if self.id == "chave" && !self.value.is_empty() {
+            let head: String = self.value.chars().take(4).collect();
+            return format!("{head}… ({} caracteres)", self.value.chars().count());
+        }
         match &self.kind {
             FieldKind::Choice(opts) => opts
                 .iter()
@@ -96,6 +113,7 @@ impl Field {
 pub enum FormKind {
     Game { replaces: Option<GameKey> },
     Emulator { replaces: Option<String> },
+    ApiKey,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +131,7 @@ impl Form {
             FormKind::Game { .. } => "Editar jogo",
             FormKind::Emulator { replaces: None } => "Adicionar sistema",
             FormKind::Emulator { .. } => "Editar sistema",
+            FormKind::ApiKey => "Chave do SteamGridDB",
         }
     }
 
@@ -159,6 +178,16 @@ pub enum Effect {
     },
     DeleteEmulator(String),
     TestEmulator(SystemConfig),
+    SaveKey(String),
+    FetchCovers,
+    ClearCovers,
+}
+
+/// Estado das capas, informado pelo app antes de desenhar.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CoverInfo {
+    pub has_key: bool,
+    pub missing: usize,
 }
 
 #[derive(Debug)]
@@ -168,6 +197,7 @@ pub struct Admin {
     pub focus: usize,
     pub form: Option<Form>,
     pub message: String,
+    pub covers: CoverInfo,
 }
 
 pub struct ListRow {
@@ -184,6 +214,7 @@ impl Default for Admin {
             focus: 0,
             form: None,
             message: String::new(),
+            covers: CoverInfo::default(),
         }
     }
 }
@@ -229,6 +260,28 @@ impl Admin {
                     });
                 }
             }
+            Tab::Covers => {
+                let key = if self.covers.has_key {
+                    "definida"
+                } else {
+                    "não definida: Ⓐ para colar"
+                };
+                out.push(ListRow {
+                    title: "Chave do SteamGridDB".into(),
+                    detail: key.into(),
+                    warn: !self.covers.has_key,
+                });
+                out.push(ListRow {
+                    title: "Buscar capas que faltam".into(),
+                    detail: format!("{} sem capa", self.covers.missing),
+                    warn: false,
+                });
+                out.push(ListRow {
+                    title: "Apagar capas baixadas".into(),
+                    detail: "as escolhidas à mão ficam".into(),
+                    warn: false,
+                });
+            }
             Tab::Emulators => {
                 out.push(ListRow {
                     title: "+ Adicionar sistema".into(),
@@ -269,11 +322,7 @@ impl Admin {
             Input::Up => self.focus = self.focus.saturating_sub(1),
             Input::Down => self.focus = (self.focus + 1).min(len - 1),
             Input::PageLeft | Input::PageRight => {
-                self.tab = if self.tab == Tab::Games {
-                    Tab::Emulators
-                } else {
-                    Tab::Games
-                };
+                self.tab = self.tab.step(if i == Input::PageRight { 1 } else { -1 });
                 self.focus = 0;
             }
             Input::Left | Input::Right if self.tab == Tab::Games => {
@@ -293,6 +342,38 @@ impl Admin {
                 let idx = self.visible_games(games)[self.focus - 1];
                 return Effect::ToggleHidden(games[idx].key.clone());
             }
+            Input::Accept if self.tab == Tab::Covers => {
+                return match self.focus {
+                    0 => {
+                        self.form = Some(Form {
+                            kind: FormKind::ApiKey,
+                            fields: vec![
+                                Field::new(
+                                    "chave",
+                                    "Chave da API (steamgriddb.com, Preferências, API)",
+                                    "",
+                                    FieldKind::Text,
+                                ),
+                                Field::new(
+                                    "salvar",
+                                    "Salvar no Gerenciador de Credenciais",
+                                    "",
+                                    FieldKind::Button,
+                                ),
+                            ],
+                            focus: 0,
+                            editing: false,
+                        });
+                        Effect::None
+                    }
+                    1 if !self.covers.has_key => {
+                        self.message = "Defina a chave do SteamGridDB primeiro.".into();
+                        Effect::None
+                    }
+                    1 => Effect::FetchCovers,
+                    _ => Effect::ClearCovers,
+                };
+            }
             Input::Accept => self.open_selected(games, emus),
             _ => {}
         }
@@ -311,6 +392,7 @@ impl Admin {
                 }
             }
             (Tab::Emulators, 0) => self.form = Some(emulator_form(None)),
+            (Tab::Covers, _) => {}
             (Tab::Emulators, n) => {
                 if let Some((id, s)) = emus.systems.iter().nth(n - 1) {
                     self.form = Some(emulator_form(Some((id, s))));
@@ -380,6 +462,12 @@ impl Admin {
             (FormKind::Emulator { replaces: Some(id) }, "excluir") => {
                 Ok(Effect::DeleteEmulator(id.clone()))
             }
+            (FormKind::ApiKey, "salvar") => match form.get("chave").trim() {
+                k if k.len() < 16 || !k.chars().all(|c| c.is_ascii_alphanumeric()) => {
+                    Err("Essa não parece uma chave do SteamGridDB (32 letras e números).".into())
+                }
+                k => Ok(Effect::SaveKey(k.to_string())),
+            },
             _ => Ok(Effect::None),
         };
         match result {
@@ -801,6 +889,33 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn covers_tab_and_key() {
+        let (g, e) = (games(), EmulatorConfig::default());
+        let mut a = Admin::default();
+        a.input(Input::PageLeft, &g, &e);
+        assert_eq!(a.tab, Tab::Covers);
+        assert_eq!(a.rows(&g, &e).len(), 3);
+        a.input(Input::Down, &g, &e);
+        assert_eq!(a.input(Input::Accept, &g, &e), Effect::None);
+        assert!(a.message.contains("chave"));
+        a.covers.has_key = true;
+        assert_eq!(a.input(Input::Accept, &g, &e), Effect::FetchCovers);
+        a.input(Input::Up, &g, &e);
+        a.input(Input::Accept, &g, &e);
+        a.input(Input::Accept, &g, &e);
+        a.commit_text("curta");
+        focus_field(&mut a, "salvar");
+        assert_eq!(a.input(Input::Accept, &g, &e), Effect::None);
+        let k = "0123456789abcdef0123456789abcdef";
+        focus_field(&mut a, "chave");
+        a.input(Input::Accept, &g, &e);
+        a.commit_text(k);
+        assert!(!a.form.as_ref().unwrap().fields[0].display().contains(k));
+        focus_field(&mut a, "salvar");
+        assert_eq!(a.input(Input::Accept, &g, &e), Effect::SaveKey(k.into()));
     }
 
     #[test]

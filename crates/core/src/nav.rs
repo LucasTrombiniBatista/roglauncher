@@ -14,6 +14,8 @@ pub enum Input {
     Back,
     /// Ⓨ
     Favorite,
+    /// Ⓧ: trocar capa no detalhe
+    Alt,
     /// LB / RB: pula 5 itens
     PageLeft,
     PageRight,
@@ -45,6 +47,10 @@ pub enum Command {
     },
     /// Item escolhido no menu rápido.
     MenuItem(usize),
+    ChangeCover {
+        row: usize,
+        item: usize,
+    },
 }
 
 /// Itens do menu rápido: Configurações, Armoury Crate.
@@ -111,6 +117,10 @@ impl Nav {
             Screen::Detail => match i {
                 Input::Accept => self.launch(),
                 Input::Favorite => self.favorite(),
+                Input::Alt => Command::ChangeCover {
+                    row: self.row,
+                    item: self.item(),
+                },
                 Input::Back => {
                     self.screen = Screen::Library;
                     Command::None
@@ -174,7 +184,7 @@ impl Nav {
             }
             Input::Accept => return self.launch(),
             Input::Favorite => return self.favorite(),
-            Input::Back => {}
+            Input::Back | Input::Alt => {}
             Input::Menu => {
                 self.screen = Screen::QuickMenu;
                 self.menu_focus = 0;
@@ -302,6 +312,10 @@ mod tests {
         assert_eq!(n.input(Input::Accept), Command::None);
         assert_eq!(n.screen, Screen::Detail);
         n.input(Input::Right);
+        assert_eq!(
+            n.input(Input::Alt),
+            Command::ChangeCover { row: 0, item: 1 }
+        );
         assert_eq!(n.input(Input::Accept), Command::Launch { row: 0, item: 1 });
         n.input(Input::Back);
         assert_eq!(n.screen, Screen::Library);
