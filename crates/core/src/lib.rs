@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod emulators;
 pub mod model;
+pub mod nav;
 pub mod settings;
 
 pub use catalog::Catalog;
