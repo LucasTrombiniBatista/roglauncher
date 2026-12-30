@@ -60,11 +60,11 @@ São 14 semanas a cerca de 10 horas cada, de 04/01 a 11/04/2027 (data de início
 
 ## Etapa 4: ajustes rápidos
 
-- [ ] Volume e brilho
-- [ ] Indicador de bateria
-- [ ] Suspender e desligar, com confirmação
-- [ ] Mensagem clara quando uma operação falhar
-- [ ] Aba Aparelho: leituras e botão que abre o Armoury Crate e volta ao foco
+- [x] Volume e brilho
+- [x] Indicador de bateria
+- [x] Suspender e desligar, com confirmação
+- [x] Mensagem clara quando uma operação falhar
+- [x] Aba Aparelho: leituras e botão que abre o Armoury Crate e volta ao foco
 
 **Pronto quando:** tudo funciona só pelo controle.
 

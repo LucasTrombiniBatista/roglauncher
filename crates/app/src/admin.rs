@@ -11,10 +11,11 @@ pub enum Tab {
     Games,
     Emulators,
     Covers,
+    Device,
 }
 
 impl Tab {
-    const ORDER: [Tab; 3] = [Tab::Games, Tab::Emulators, Tab::Covers];
+    const ORDER: [Tab; 4] = [Tab::Games, Tab::Emulators, Tab::Covers, Tab::Device];
     pub fn index(self) -> usize {
         Self::ORDER.iter().position(|t| *t == self).unwrap_or(0)
     }
@@ -181,6 +182,7 @@ pub enum Effect {
     SaveKey(String),
     FetchCovers,
     ClearCovers,
+    OpenArmoury,
 }
 
 /// Estado das capas, informado pelo app antes de desenhar.
@@ -198,6 +200,8 @@ pub struct Admin {
     pub form: Option<Form>,
     pub message: String,
     pub covers: CoverInfo,
+    /// Leituras do aparelho (rótulo, valor), informadas pelo app.
+    pub device: Vec<(String, String)>,
 }
 
 pub struct ListRow {
@@ -215,6 +219,7 @@ impl Default for Admin {
             form: None,
             message: String::new(),
             covers: CoverInfo::default(),
+            device: Vec::new(),
         }
     }
 }
@@ -257,6 +262,20 @@ impl Admin {
                         title: g.title.clone(),
                         detail,
                         warn: !g.available,
+                    });
+                }
+            }
+            Tab::Device => {
+                out.push(ListRow {
+                    title: "Abrir Armoury Crate".into(),
+                    detail: "desempenho, ventoinha, TDP, RGB e botões".into(),
+                    warn: false,
+                });
+                for (label, value) in &self.device {
+                    out.push(ListRow {
+                        title: label.clone(),
+                        detail: value.clone(),
+                        warn: false,
                     });
                 }
             }
@@ -374,6 +393,13 @@ impl Admin {
                     _ => Effect::ClearCovers,
                 };
             }
+            Input::Accept if self.tab == Tab::Device => {
+                return if self.focus == 0 {
+                    Effect::OpenArmoury
+                } else {
+                    Effect::None
+                };
+            }
             Input::Accept => self.open_selected(games, emus),
             _ => {}
         }
@@ -392,7 +418,7 @@ impl Admin {
                 }
             }
             (Tab::Emulators, 0) => self.form = Some(emulator_form(None)),
-            (Tab::Covers, _) => {}
+            (Tab::Covers | Tab::Device, _) => {}
             (Tab::Emulators, n) => {
                 if let Some((id, s)) = emus.systems.iter().nth(n - 1) {
                     self.form = Some(emulator_form(Some((id, s))));
@@ -896,6 +922,7 @@ mod tests {
         let (g, e) = (games(), EmulatorConfig::default());
         let mut a = Admin::default();
         a.input(Input::PageLeft, &g, &e);
+        a.input(Input::PageLeft, &g, &e);
         assert_eq!(a.tab, Tab::Covers);
         assert_eq!(a.rows(&g, &e).len(), 3);
         a.input(Input::Down, &g, &e);
@@ -916,6 +943,23 @@ mod tests {
         assert!(!a.form.as_ref().unwrap().fields[0].display().contains(k));
         focus_field(&mut a, "salvar");
         assert_eq!(a.input(Input::Accept, &g, &e), Effect::SaveKey(k.into()));
+    }
+
+    #[test]
+    fn device_tab() {
+        let (g, e) = (games(), EmulatorConfig::default());
+        let mut a = Admin {
+            device: vec![("Bateria".into(), "78%".into())],
+            ..Admin::default()
+        };
+        a.input(Input::PageLeft, &g, &e);
+        assert_eq!(a.tab, Tab::Device);
+        assert_eq!(a.rows(&g, &e).len(), 2);
+        assert_eq!(a.input(Input::Accept, &g, &e), Effect::OpenArmoury);
+        a.input(Input::Down, &g, &e);
+        assert_eq!(a.input(Input::Accept, &g, &e), Effect::None);
+        a.input(Input::PageRight, &g, &e);
+        assert_eq!(a.tab, Tab::Games);
     }
 
     #[test]

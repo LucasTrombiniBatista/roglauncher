@@ -51,10 +51,25 @@ pub enum Command {
         row: usize,
         item: usize,
     },
+    /// ◀ ▶ num ajuste do menu rápido (volume ou brilho).
+    MenuAdjust {
+        item: usize,
+        delta: i32,
+    },
 }
 
-/// Itens do menu rápido: Configurações, Armoury Crate.
-pub const MENU_ITEMS: usize = 2;
+/// Itens do menu rápido, em ordem.
+pub mod menu {
+    pub const VOLUME: usize = 0;
+    pub const BRIGHTNESS: usize = 1;
+    pub const SETTINGS: usize = 2;
+    pub const ARMOURY: usize = 3;
+    pub const SUSPEND: usize = 4;
+    pub const SHUTDOWN: usize = 5;
+}
+pub const MENU_ITEMS: usize = 6;
+/// Passo de volume e brilho, em pontos percentuais.
+pub const MENU_STEP: i32 = 5;
 
 #[derive(Debug, Clone)]
 pub struct Nav {
@@ -65,6 +80,8 @@ pub struct Nav {
     cols: Vec<usize>,
     pub screen: Screen,
     pub menu_focus: usize,
+    /// Item do menu esperando confirmação (suspender ou desligar).
+    pub confirm: Option<usize>,
 }
 
 pub const PAGE: usize = 5;
@@ -78,6 +95,7 @@ impl Nav {
             cols,
             screen: Screen::Library,
             menu_focus: 0,
+            confirm: None,
         };
         n.row = n.next_non_empty(0, 1).unwrap_or(0);
         n
@@ -127,22 +145,7 @@ impl Nav {
                 }
                 _ => Command::None,
             },
-            Screen::QuickMenu => match i {
-                Input::Up => {
-                    self.menu_focus = self.menu_focus.saturating_sub(1);
-                    Command::None
-                }
-                Input::Down => {
-                    self.menu_focus = (self.menu_focus + 1).min(MENU_ITEMS - 1);
-                    Command::None
-                }
-                Input::Accept => Command::MenuItem(self.menu_focus),
-                Input::Back | Input::Menu => {
-                    self.screen = Screen::Library;
-                    Command::None
-                }
-                _ => Command::None,
-            },
+            Screen::QuickMenu => self.quick_menu(i),
             Screen::Error => {
                 if matches!(i, Input::Back | Input::Menu | Input::Accept) {
                     self.screen = Screen::Library;
@@ -189,6 +192,42 @@ impl Nav {
                 self.screen = Screen::QuickMenu;
                 self.menu_focus = 0;
             }
+        }
+        Command::None
+    }
+
+    fn quick_menu(&mut self, i: Input) -> Command {
+        if let Some(item) = self.confirm {
+            self.confirm = None;
+            return if i == Input::Accept {
+                Command::MenuItem(item)
+            } else {
+                Command::None
+            };
+        }
+        match i {
+            Input::Up => self.menu_focus = self.menu_focus.saturating_sub(1),
+            Input::Down => self.menu_focus = (self.menu_focus + 1).min(MENU_ITEMS - 1),
+            Input::Left | Input::Right
+                if matches!(self.menu_focus, menu::VOLUME | menu::BRIGHTNESS) =>
+            {
+                let delta = if i == Input::Right {
+                    MENU_STEP
+                } else {
+                    -MENU_STEP
+                };
+                return Command::MenuAdjust {
+                    item: self.menu_focus,
+                    delta,
+                };
+            }
+            Input::Accept => match self.menu_focus {
+                menu::VOLUME | menu::BRIGHTNESS => {}
+                menu::SUSPEND | menu::SHUTDOWN => self.confirm = Some(self.menu_focus),
+                item => return Command::MenuItem(item),
+            },
+            Input::Back | Input::Menu => self.screen = Screen::Library,
+            _ => {}
         }
         Command::None
     }
@@ -332,10 +371,34 @@ mod tests {
         assert_eq!(n.input(Input::Accept), Command::None);
         n.input(Input::Menu);
         assert_eq!(n.screen, Screen::QuickMenu);
-        assert_eq!(n.input(Input::Accept), Command::MenuItem(0));
+        assert_eq!(
+            n.input(Input::Right),
+            Command::MenuAdjust {
+                item: menu::VOLUME,
+                delta: MENU_STEP
+            }
+        );
         n.input(Input::Down);
+        assert_eq!(
+            n.input(Input::Left),
+            Command::MenuAdjust {
+                item: menu::BRIGHTNESS,
+                delta: -MENU_STEP
+            }
+        );
         n.input(Input::Down);
-        assert_eq!(n.input(Input::Accept), Command::MenuItem(MENU_ITEMS - 1));
+        assert_eq!(n.input(Input::Right), Command::None);
+        assert_eq!(n.input(Input::Accept), Command::MenuItem(menu::SETTINGS));
+        for _ in 0..10 {
+            n.input(Input::Down);
+        }
+        // Desligar pede confirmação; Ⓑ cancela, Ⓐ confirma.
+        assert_eq!(n.input(Input::Accept), Command::None);
+        assert_eq!(n.confirm, Some(menu::SHUTDOWN));
+        assert_eq!(n.input(Input::Back), Command::None);
+        assert_eq!(n.screen, Screen::QuickMenu);
+        n.input(Input::Accept);
+        assert_eq!(n.input(Input::Accept), Command::MenuItem(menu::SHUTDOWN));
         n.input(Input::Back);
         assert_eq!(n.screen, Screen::Library);
     }

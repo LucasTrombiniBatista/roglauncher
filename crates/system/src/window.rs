@@ -8,6 +8,7 @@ const PROTECTED: &[&str] = &[
     "steamwebhelper.exe",
     "armourycrate.exe",
     "armourycrateuwp.exe",
+    "applicationframehost.exe",
     "roglauncher.exe",
 ];
 
@@ -121,6 +122,17 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::{bring_to_front, close_foreground_game, launcher_is_foreground};
+
+/// Executável da janela em primeiro plano, se não for o launcher.
+#[cfg(windows)]
+pub fn foreground_exe() -> Option<String> {
+    imp::foreground_process().map(|(_, name, _)| name)
+}
+
+#[cfg(not(windows))]
+pub fn foreground_exe() -> Option<String> {
+    None
+}
 
 #[cfg(not(windows))]
 pub fn bring_to_front(_title: &str) -> bool {
