@@ -3,22 +3,36 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rl_core::{EmulatorConfig, Game, Launch};
+use rl_core::{EmulatorConfig, Game, Launch, SteamMode};
+
+pub mod window;
 
 /// O que será executado, já resolvido. Separado da execução para poder testar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
-    Run { program: PathBuf, args: Vec<String> },
-    Open { target: String },
+    Run {
+        program: PathBuf,
+        args: Vec<String>,
+    },
+    /// Links abertos em ordem pelo Windows.
+    Open {
+        targets: Vec<String>,
+    },
 }
 
-pub fn plan(game: &Game, emus: &EmulatorConfig) -> anyhow::Result<Plan> {
+pub fn plan(game: &Game, emus: &EmulatorConfig, steam: SteamMode) -> anyhow::Result<Plan> {
     Ok(match &game.launch {
-        Launch::Steam { app_id } => Plan::Open {
-            target: format!("steam://rungameid/{app_id}"),
-        },
+        Launch::Steam { app_id } => {
+            let run = format!("steam://rungameid/{app_id}");
+            let targets = match steam {
+                // Abre o Big Picture primeiro; o jogo abre dentro dele.
+                SteamMode::BigPicture => vec!["steam://open/bigpicture".to_string(), run],
+                SteamMode::Normal => vec![run],
+            };
+            Plan::Open { targets }
+        }
         Launch::Link { url } => Plan::Open {
-            target: url.clone(),
+            targets: vec![url.clone()],
         },
         Launch::Exe { path, args } => Plan::Run {
             program: path.clone(),
@@ -49,7 +63,14 @@ pub fn execute(p: &Plan) -> anyhow::Result<()> {
             }
             cmd.spawn()?;
         }
-        Plan::Open { target } => open_uri(target)?,
+        Plan::Open { targets } => {
+            for (i, t) in targets.iter().enumerate() {
+                if i > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                }
+                open_uri(t)?;
+            }
+        }
     }
     Ok(())
 }
@@ -117,9 +138,18 @@ mod tests {
             Launch::Steam { app_id: 367520 },
         );
         assert_eq!(
-            plan(&g, &EmulatorConfig::default()).unwrap(),
+            plan(&g, &EmulatorConfig::default(), SteamMode::BigPicture).unwrap(),
             Plan::Open {
-                target: "steam://rungameid/367520".into()
+                targets: vec![
+                    "steam://open/bigpicture".into(),
+                    "steam://rungameid/367520".into()
+                ]
+            }
+        );
+        assert_eq!(
+            plan(&g, &EmulatorConfig::default(), SteamMode::Normal).unwrap(),
+            Plan::Open {
+                targets: vec!["steam://rungameid/367520".into()]
             }
         );
 
@@ -144,7 +174,7 @@ mod tests {
             },
         );
         assert_eq!(
-            plan(&rom, &emus).unwrap(),
+            plan(&rom, &emus, SteamMode::Normal).unwrap(),
             Plan::Run {
                 program: exe,
                 args: vec!["-f".into(), r"D:\r\a b.sfc".into()]
@@ -162,7 +192,7 @@ mod tests {
                 path: "x.iso".into(),
             },
         );
-        assert!(plan(&rom, &EmulatorConfig::default()).is_err());
+        assert!(plan(&rom, &EmulatorConfig::default(), SteamMode::Normal).is_err());
     }
 
     #[test]

@@ -5,7 +5,7 @@ mod gamepad;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use rl_core::{Catalog, EmulatorConfig, Game, Origin};
+use rl_core::{Catalog, EmulatorConfig, Game, Origin, Settings};
 use slint::{ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
@@ -13,6 +13,7 @@ slint::include_modules!();
 struct Paths {
     db: PathBuf,
     emulators: PathBuf,
+    settings: PathBuf,
 }
 
 fn paths() -> anyhow::Result<Paths> {
@@ -21,6 +22,7 @@ fn paths() -> anyhow::Result<Paths> {
     Ok(Paths {
         db: dirs.data_dir().join("catalogo.db"),
         emulators: dirs.config_dir().join("emuladores.toml"),
+        settings: dirs.config_dir().join("ajustes.toml"),
     })
 }
 
@@ -42,9 +44,32 @@ fn refresh(catalog: &mut Catalog, emus: &EmulatorConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Na primeira vez, monta emuladores.toml a partir das pastas do EmuDeck.
+fn load_or_detect_emulators(path: &std::path::Path) -> anyhow::Result<EmulatorConfig> {
+    if path.exists() {
+        return EmulatorConfig::load(path);
+    }
+    use rl_sources::emudeck;
+    let (Some(root), Some(emus_dir)) = (
+        emudeck::find_emulation_root(),
+        emudeck::default_emulators_dir(),
+    ) else {
+        return Ok(EmulatorConfig::default());
+    };
+    let (cfg, _missing) = emudeck::detect(&root, &emus_dir);
+    if !cfg.systems.is_empty() {
+        cfg.save(path)?;
+    }
+    Ok(cfg)
+}
+
 fn main() -> anyhow::Result<()> {
     let p = paths()?;
-    let emus = EmulatorConfig::load(&p.emulators)?;
+    let settings = Settings::load(&p.settings)?;
+    if !p.settings.exists() {
+        settings.save(&p.settings)?;
+    }
+    let emus = load_or_detect_emulators(&p.emulators)?;
     let mut catalog = Catalog::open(&p.db)?;
     refresh(&mut catalog, &emus)?;
     let games: Rc<Vec<Game>> = Rc::new(catalog.shelf()?);
@@ -59,6 +84,7 @@ fn main() -> anyhow::Result<()> {
         .collect();
     ui.set_games(ModelRc::new(VecModel::from(items)));
 
+    let steam_mode = settings.steam;
     let weak = ui.as_weak();
     let list = games.clone();
     ui.on_launch(move |i| {
@@ -66,7 +92,8 @@ fn main() -> anyhow::Result<()> {
         let Some(g) = list.get(i as usize) else {
             return;
         };
-        let msg = match rl_system::plan(g, &emus).and_then(|pl| rl_system::execute(&pl)) {
+        let msg = match rl_system::plan(g, &emus, steam_mode).and_then(|pl| rl_system::execute(&pl))
+        {
             Ok(()) => format!("Abrindo {}…", g.title),
             Err(e) => e.to_string(),
         };
@@ -82,7 +109,7 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    let _pad = gamepad::start(ui.as_weak());
+    let _pad = gamepad::start(ui.as_weak(), settings.hotkey.clone());
     ui.run()?;
     Ok(())
 }
